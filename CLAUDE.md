@@ -51,7 +51,7 @@ the NATS client port (`:4222`).
 ├── Dockerfile                     # multi-stage: node → go → distroless:nonroot
 ├── chart/cheshmhayash-chart/      # Helm chart → ghcr.io/1995parham/cheshmhayash-chart on tags
 ├── docs/screenshots/              # README hero strip
-└── .github/workflows/             # ci.yaml (lint+test+helm-lint) + release.yaml (image+chart+cosign)
+└── .github/workflows/             # ci.yaml (lint+test+vuln+e2e+helm) + release.yaml (image+grype+chart+cosign)
 ```
 
 ## Build & run
@@ -109,7 +109,8 @@ a deterministic, time-varying workload (growing backlogs, late acks,
 resource churn, one recreated consumer), the real serve pipeline and the
 built SPA, then runs the Playwright suite in `frontend/e2e/` against it
 (system Chrome, no download). The specs live next to
-`playwright.config.ts`.
+`playwright.config.ts`. CI runs it in the `e2e` job and uploads the
+HTML report and traces when it fails.
 
 Live tap — `[tap]` (off by default) registers `GET /api/tap/config` and
 `GET /api/tap/clusters/{c}/stream?subject=&type=&account=` (SSE: `message`,
@@ -392,8 +393,16 @@ Destructive verbs require `?confirm=true`; without it the server returns
 - Runtime image: `gcr.io/distroless/static-debian13:nonroot`
 - License: Apache-2.0
 - Chart published to `oci://ghcr.io/1995parham/cheshmhayash-chart`,
-  image to `ghcr.io/1995parham/cheshmhayash`. Release workflow signs
-  with cosign keyless; buildx already attaches SBOM + provenance.
+  image to `ghcr.io/1995parham/cheshmhayash`. Release workflow scans the
+  image digest with Grype (fixable CRITICAL fails), then cosign-signs the
+  image and the chart digest keyless; buildx already attaches SBOM +
+  provenance. Workflow permissions are `contents: read`; each job asks for
+  its own write scopes.
+- Every GitHub Action is pinned by commit SHA with the version in a
+  trailing comment (Dependabot bumps both); golangci-lint and govulncheck
+  are pinned by version in `ci.yaml`.
+- The chart has `values.schema.json`; a new value needs an entry there,
+  and `chart/cheshmhayash-chart/ci/typical-values.yaml` is rendered by CI.
 
 ## Conventions
 
