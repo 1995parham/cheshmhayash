@@ -1,6 +1,6 @@
 module github.com/1995parham/cheshmhayash
 
-go 1.27.2
+go 1.27.4
 
 require (
 	github.com/bufbuild/protocompile v0.14.1
