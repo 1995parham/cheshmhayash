@@ -104,13 +104,21 @@ type tickMeta struct {
 	t       time.Time
 	err     bool
 	partial bool
+	replies int // servers that answered; 0 for a failed tick
 }
+
+// replyBaseline is how far back Record looks for the number of servers a
+// complete tick has. A tick with fewer replies than the most of any
+// non-empty tick in that time is partial. A server that leaves for good
+// marks this much of the history as partial; a server that is away for
+// less keeps the history of the resources it carries.
+const replyBaseline = time.Minute
 
 type clusterHist struct {
 	name        string
 	series      map[Key]*series
 	ticks       []tickMeta // trimmed to the window
-	prevReplies int        // replies in the previous successful tick
+	lastTickMS  int64      // the latest successful tick (unix ms)
 	resources   int        // stream + consumer series: what the caps bound
 	evicted     int        // stream + consumer series dropped by the caps
 	lastEvictMS int64      // when evicted was last increased (unix ms)
@@ -170,16 +178,12 @@ func (s *Store) Record(cluster string, data []byte, updated time.Time, errMsg st
 		return
 	}
 
-	// A tick is partial when fewer servers answered than on the previous
-	// tick (a server is down or slow). Comparing with the previous tick
-	// instead of an all-time peak lets the flag clear by itself once the
-	// cluster settles at a new size.
-	partial := f.replies < ch.prevReplies
-	ch.prevReplies = f.replies
-	if f.replies == 0 {
-		partial = true // no server answered — nothing to sample
-	}
-	ch.ticks = append(ch.ticks, tickMeta{t: updated, partial: partial})
+	// A tick is partial when fewer servers answered than on the recent
+	// ticks (a server is down or slow). The baseline looks back only
+	// replyBaseline, so the flag clears by itself once the cluster settles
+	// at a new size, and a tick with no replies never lowers it.
+	partial := f.replies == 0 || f.replies < ch.baseline(updated)
+	ch.ticks = append(ch.ticks, tickMeta{t: updated, partial: partial, replies: f.replies})
 
 	// A resource missing from a complete tick was deleted (or its whole
 	// account/stream went away): drop its series so it stops being ranked
@@ -190,6 +194,7 @@ func (s *Store) Record(cluster string, data []byte, updated time.Time, errMsg st
 	}
 
 	ms := updated.UnixMilli()
+	ch.lastTickMS = ms
 
 	// Per-server series: cumulative JS API counters.
 	for _, srv := range f.servers {
@@ -204,16 +209,48 @@ func (s *Store) Record(cluster string, data []byte, updated time.Time, errMsg st
 	s.append(ch, Key{Kind: KindTotals, Name: "assets"}, "", ms,
 		[2]float64{float64(f.totals.streams), float64(f.totals.consumers)})
 
+	// Refresh the series that exist before creating new ones: a new series
+	// may evict only a series this tick does not carry, and a series the
+	// tick has not reached yet would look like one.
+	type sample struct {
+		key     Key
+		created string
+		v       [2]float64
+	}
+	var fresh []sample
+	add := func(key Key, created string, v [2]float64) {
+		if ch.series[key] == nil {
+			fresh = append(fresh, sample{key, created, v})
+			return
+		}
+		s.append(ch, key, created, ms, v)
+	}
 	for _, st := range f.streams {
-		s.append(ch, Key{Kind: KindStream, Account: st.account, Stream: st.stream},
-			st.created, ms, [2]float64{float64(st.msgs), float64(st.bytes)})
+		add(Key{Kind: KindStream, Account: st.account, Stream: st.stream},
+			st.created, [2]float64{float64(st.msgs), float64(st.bytes)})
 	}
 	for _, c := range f.consumers {
-		s.append(ch, Key{Kind: KindConsumer, Account: c.account, Stream: c.stream, Name: c.consumer},
-			c.created, ms, [2]float64{float64(c.pending), float64(c.ackPending)})
+		add(Key{Kind: KindConsumer, Account: c.account, Stream: c.stream, Name: c.consumer},
+			c.created, [2]float64{float64(c.pending), float64(c.ackPending)})
+	}
+	for _, n := range fresh {
+		s.append(ch, n.key, n.created, ms, n.v)
 	}
 
 	s.trim(ch, updated)
+}
+
+// baseline is the most servers that answered one tick within
+// replyBaseline before now.
+func (ch *clusterHist) baseline(now time.Time) int {
+	since := now.Add(-replyBaseline)
+	most := 0
+	for _, tk := range ch.ticks {
+		if !tk.t.Before(since) && tk.replies > most {
+			most = tk.replies
+		}
+	}
+	return most
 }
 
 // append adds one point, detecting resource recreation via a changed
@@ -221,11 +258,13 @@ func (s *Store) Record(cluster string, data []byte, updated time.Time, errMsg st
 func (s *Store) append(ch *clusterHist, key Key, created string, ms int64, v [2]float64) {
 	se := ch.series[key]
 	if se == nil {
+		if !pinned(key.Kind) && !s.admit(ch, ms) {
+			return
+		}
 		se = &series{key: key, owner: ch, created: created}
 		se.elem = s.lru.PushFront(se)
 		ch.series[key] = se
 		s.track(se)
-		s.evict(ms)
 	} else {
 		if created != "" && se.created != "" && created != se.created {
 			// New incarnation (resource recreated under the same name):
@@ -258,45 +297,53 @@ func (s *Store) track(se *series) {
 	}
 }
 
-// evict enforces the per-cluster and global caps by dropping the least
-// recently seen stream or consumer series (pinned series are skipped).
-// Evictions are counted and surface in Coverage so the UI can represent
+// admit makes room under the per-cluster and global caps for one new
+// stream or consumer series of ch, by evicting the least recently seen
+// series that its cluster's latest tick did not refresh. When every
+// series in the way is still live, the new series is refused instead:
+// evicting a live series would only bring it back on the next tick, so
+// over the cap every series would keep a single point. Evictions and
+// refusals are counted and surface in Coverage, so the UI can represent
 // the degraded history honestly.
-func (s *Store) evict(ms int64) {
-	drop := func(e *list.Element) {
-		se := e.Value.(*series)
+func (s *Store) admit(ch *clusterHist, ms int64) bool {
+	for s.total >= s.opts.MaxSeriesTotal || ch.resources >= s.opts.MaxSeriesPerCluster {
+		scope := ch
+		if ch.resources < s.opts.MaxSeriesPerCluster {
+			scope = nil // only the global cap is reached
+		}
+		se := s.stalest(scope)
+		if se == nil {
+			ch.evicted++
+			ch.lastEvictMS = ms
+			return false
+		}
 		se.owner.evicted++
 		se.owner.lastEvictMS = ms
 		s.removeSeries(se)
 	}
-	// leastRecent returns the oldest evictable series, restricted to one
-	// cluster when ch is non-nil.
-	leastRecent := func(ch *clusterHist) *list.Element {
-		for e := s.lru.Back(); e != nil; e = e.Prev() {
-			se := e.Value.(*series)
-			if pinned(se.key.Kind) || (ch != nil && se.owner != ch) {
-				continue
+	return true
+}
+
+// stalest returns the least recently seen stream or consumer series that
+// its cluster's latest tick did not refresh, in one cluster when ch is
+// non-nil, or nil when there is none. The LRU puts a series at the front
+// whenever a tick refreshes it, so the first live series from the back
+// means every series in front of it is live too.
+func (s *Store) stalest(ch *clusterHist) *series {
+	for e := s.lru.Back(); e != nil; e = e.Prev() {
+		se := e.Value.(*series)
+		if pinned(se.key.Kind) || (ch != nil && se.owner != ch) {
+			continue
+		}
+		if n := len(se.pts); n > 0 && se.pts[n-1].t >= se.owner.lastTickMS {
+			if ch != nil {
+				return nil
 			}
-			return e
+			continue // live in its cluster; another cluster may have a stale one
 		}
-		return nil
+		return se
 	}
-	for s.total > s.opts.MaxSeriesTotal {
-		e := leastRecent(nil)
-		if e == nil {
-			return
-		}
-		drop(e)
-	}
-	for _, ch := range s.clusters {
-		for ch.resources > s.opts.MaxSeriesPerCluster {
-			e := leastRecent(ch)
-			if e == nil {
-				break
-			}
-			drop(e)
-		}
-	}
+	return nil
 }
 
 // trim drops samples (and then empty series) older than the window.

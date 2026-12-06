@@ -287,15 +287,22 @@ Destructive verbs require `?confirm=true`; without it the server returns
   first; a changed `created` resets a series. A stream or consumer
   missing from a complete tick is dropped on that tick (it stops being
   ranked); a partial tick drops nothing. A tick is partial when fewer
-  servers answered than on the previous tick, so the flag clears by
-  itself after a scale-down. Memory is capped (defaults: 720
-  samples/series, 1500 series/cluster, 6000 total, LRU eviction) and the
-  caps apply to stream and consumer series only — the per-server and
+  servers answered than the most of any non-empty tick in the last
+  `replyBaseline` (1 min), so the flag clears by itself a minute after a
+  scale-down and a tick with no replies never lowers the baseline.
+  Memory is capped (defaults: 720 samples/series, 1500 series/cluster,
+  6000 total). Over a cap a new series may only evict a series that its
+  cluster's latest tick did not carry; otherwise it is refused, so the
+  series that have history keep it (a tick refreshes existing series
+  before it creates new ones). The caps apply to stream and consumer
+  series only — the per-server and
   totals series are pinned and survive an over-cap cluster. The
   `/history` endpoints report coverage honestly — gaps, partial/failed
   refreshes and evictions are stated, never drawn as zeros — and both
-  flags age out with the window. A growth slope below `MinGrowthPerMin`
-  is rounding noise around a flat backlog and is not ranked.
+  flags age out with the window. Growth is judged on the backlog total
+  (pending + ack-pending); a total slope below `MinGrowthPerMin` is a
+  flat or shrinking backlog and is not ranked. The pending and
+  ack-pending rates keep their sign.
   **The sink must be attached with `SetSink` before `Start`**: the
   refreshers read it unsynchronised (`serve` creates the cache, calls
   `startHistory`, then starts it). `[history].enabled = false` turns it
@@ -394,7 +401,10 @@ Destructive verbs require `?confirm=true`; without it the server returns
   then call from `frontend/src/api.ts`.
 - Cluster-wide aggregation (per-account / per-stream / per-consumer)
   happens client-side in `frontend/src/api.ts#aggregateOverview` from
-  the single `/overview` payload — keep the server stateless.
+  the single `/overview` payload. The server keeps only bounded,
+  in-memory state that a restart may lose: the overview cache and the
+  overview history (`internal/history`, accepted 2026-12-06). Add no
+  other server state or persistence.
 - Chart version + appVersion bump together on every release; the
   release workflow rewrites Chart.yaml `appVersion` to match the
   pushed tag.

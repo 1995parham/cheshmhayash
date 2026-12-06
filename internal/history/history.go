@@ -13,8 +13,8 @@ const MinGrowthSpan = 30 * time.Second
 // needs before it is ranked.
 const MinGrowthPoints = 3
 
-// MinGrowthPerMin is the smallest rate that counts as growth. Slopes
-// below it are rounding noise around a flat backlog.
+// MinGrowthPerMin is the smallest backlog rate that counts as growth.
+// Slopes below it are rounding noise around a flat backlog.
 const MinGrowthPerMin = 1e-6
 
 // Series is the wire shape of one two-value time series: each point is
@@ -45,7 +45,10 @@ type Coverage struct {
 // Growth is one consumer's backlog trend over its observed span.
 // Backlog is num_pending + num_ack_pending: work not yet done, whether
 // undelivered or delivered-but-unacked. Rates come from a least-squares
-// slope over the latest incarnation's samples (recets restart it).
+// slope over the latest incarnation's samples (resets restart it). The
+// pending and ack-pending rates keep their sign, so a falling pending
+// shows next to a rising ack-pending; BacklogPerMin is their sum, and
+// only a total of at least MinGrowthPerMin counts as growth.
 type Growth struct {
 	Account          string  `json:"account"`
 	Stream           string  `json:"stream"`
@@ -389,13 +392,13 @@ func growthOf(se *series, cutoff int64) *Growth {
 
 	pendingSlope := slope(pts, 0)
 	ackSlope := slope(pts, 1)
-	// A flat backlog can come out of the least-squares fit as ~1e-15
-	// from rounding; that is not growth.
-	if pendingSlope < MinGrowthPerMin {
-		pendingSlope = 0
-	}
-	if ackSlope < MinGrowthPerMin {
-		ackSlope = 0
+	// The least-squares slope is linear, so the backlog's slope is the sum
+	// of the two. Judge growth on that sum: a pending that falls faster
+	// than ack-pending rises is a shrinking backlog. A flat backlog can
+	// come out of the fit as ~1e-15 from rounding; that is not growth.
+	backlog := pendingSlope + ackSlope
+	if backlog < MinGrowthPerMin {
+		backlog = 0
 	}
 	last := pts[len(pts)-1]
 
@@ -403,7 +406,7 @@ func growthOf(se *series, cutoff int64) *Growth {
 		Account:          se.key.Account,
 		Stream:           se.key.Stream,
 		Consumer:         se.key.Name,
-		BacklogPerMin:    pendingSlope + ackSlope,
+		BacklogPerMin:    backlog,
 		PendingPerMin:    pendingSlope,
 		AckPendingPerMin: ackSlope,
 		Pending:          uint64(last.v[0]),
