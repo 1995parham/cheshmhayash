@@ -1492,6 +1492,10 @@
         "contexts": {
           "type": "object"
         },
+        "timezone": {
+          "type": "string",
+          "description": "IANA zone the cron specs are read in; empty means UTC."
+        },
         "schedules": {
           "type": "array",
           "items": {
@@ -1598,6 +1602,24 @@
               "type": "string"
             }
           }
+        },
+        "slashToken": {
+          "type": "string"
+        },
+        "existingSlashTokenSecret": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "key": {
+              "type": "string"
+            }
+          }
+        },
+        "approvalTTL": {
+          "type": "string",
+          "description": "How long a signed approve or manifest URL stays valid (Go duration, e.g. 24h)."
         },
         "mattermost": {
           "type": "object",
