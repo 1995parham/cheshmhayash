@@ -145,7 +145,9 @@ active tab in the URL hash (`#health`).
 Operations commands — `consumer scan|apply|owner`, `peer check`, `stream
 report`, `bot serve` (docs/operations.md). They came from natsie (history
 under `natsie/` before the move, then `git log --follow`). They connect
-through NATS contexts (`~/.config/nats/context/*.json`) and read their own
+through natscli contexts (`$XDG_CONFIG_HOME/nats/context/*.json`, loaded by
+jsm.go's `natscontext` in `ops/infra/natsctx`; use `Conn.Manager()`, not
+`jsm.New`, so a JetStream domain or API prefix is honoured) and read their own
 YAML file via the global `--ops-config` (`CHESHMHAYASH_OPS_CONFIG`; default
 `~/.config/cheshmhayash/ops.yaml`, falls back to `~/.config/natsie/
 config.yaml`; env overrides `CHESHMHAYASH_OPS_<SECTION>__<KEY>`). Invariants:
@@ -155,7 +157,13 @@ config.yaml`; env overrides `CHESHMHAYASH_OPS_<SECTION>__<KEY>`). Invariants:
 - **Every deletion goes through `ops/cleanup.Apply`**, which re-verifies
   each consumer against live state and applies the `ops/protect` veto
   (consumers owned by NACK, Terraform or GitOps). Never add a deletion path
-  around it. Deletes use raw `$JS.API.CONSUMER.DELETE` (leading-dash names).
+  around it. Deletes use raw `$JS.API.CONSUMER.DELETE` (leading-dash names);
+  `Options.APIPrefix` swaps `$JS.API` for the context's domain or prefix.
+- **The bot logs with `log/slog`** like the rest of the repo; only
+  `ops/infra/httpsrv` still takes a `*log.Logger`, fed by `slog.NewLogLogger`.
+  The scheduler gives every run a context that `Stop` cancels, skips a tick
+  while the previous run of that job is still going, and reads specs in
+  `bot.timezone` (UTC when empty).
 - **`bot serve` is single-writer** (scheduler, file store, audit log): the
   chart's `bot.*` workload is one replica with `Recreate`. Its HTTP
   listener uses echo v5; `signing_key` is both the slash-command token and

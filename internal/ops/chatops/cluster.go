@@ -15,8 +15,8 @@ import (
 // account), so the view is intentionally narrow: connected server,
 // discovered peers, observable stream/consumer footprint. No JetStream
 // reservation numbers — those require monitor port or $SYS access.
-func clusterDetail(_ context.Context, ctxName string) string {
-	nc, err := natsctx.Connect(ctxName)
+func clusterDetail(ctx context.Context, ctxName string) string {
+	nc, err := natsctx.Connect(ctx, ctxName)
 	if err != nil {
 		return fmt.Sprintf("connect %s: %v", ctxName, err)
 	}
@@ -69,7 +69,7 @@ func clusterDetail(_ context.Context, ctxName string) string {
 	// Observable JetStream footprint. Best-effort — if jsm.New or
 	// StreamNames fails we just skip the footprint line rather than
 	// failing the whole reply.
-	mgr, jsmErr := jsm.New(nc.Conn)
+	mgr, jsmErr := nc.Manager()
 	if jsmErr == nil {
 		writeJSFootprint(&b, mgr)
 	}

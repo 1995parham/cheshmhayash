@@ -106,14 +106,11 @@ func TestConcurrentLogs(t *testing.T) {
 	var wg sync.WaitGroup
 
 	const n = 100
-	wg.Add(n)
 
 	for i := range n {
-		go func(i int) {
-			defer wg.Done()
-
+		wg.Go(func() {
 			_ = l.Log(Event{Kind: "scan", Entries: i, Timestamp: time.Now()})
-		}(i)
+		})
 	}
 
 	wg.Wait()

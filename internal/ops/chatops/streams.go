@@ -3,10 +3,8 @@ package chatops
 import (
 	"context"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
-
-	"github.com/nats-io/jsm.go"
 
 	"github.com/1995parham/cheshmhayash/internal/ops/infra/natsctx"
 )
@@ -54,14 +52,14 @@ func streams(ctx context.Context, target string) string {
 	return b.String()
 }
 
-func renderStreamsFor(_ context.Context, name string) string {
-	nc, err := natsctx.Connect(name)
+func renderStreamsFor(ctx context.Context, name string) string {
+	nc, err := natsctx.Connect(ctx, name)
 	if err != nil {
 		return fmt.Sprintf("**`%s`** — connect failed: %v\n", name, err)
 	}
 	defer nc.Close()
 
-	mgr, err := jsm.New(nc.Conn)
+	mgr, err := nc.Manager()
 	if err != nil {
 		return fmt.Sprintf("**`%s`** — jsm: %v\n", name, err)
 	}
@@ -71,7 +69,7 @@ func renderStreamsFor(_ context.Context, name string) string {
 		return fmt.Sprintf("**`%s`** — list streams: %v\n", name, err)
 	}
 
-	sort.Strings(names)
+	slices.Sort(names)
 
 	if len(names) == 0 {
 		return fmt.Sprintf("**`%s`** — no streams\n", name)

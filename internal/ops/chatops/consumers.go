@@ -3,11 +3,9 @@ package chatops
 import (
 	"context"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"time"
-
-	"github.com/nats-io/jsm.go"
 
 	"github.com/1995parham/cheshmhayash/internal/ops/infra/natsctx"
 )
@@ -17,14 +15,14 @@ const consumersDetailLimit = 30
 // consumersDetail lists every consumer on the named stream with no
 // threshold filtering. Useful for "what's reading rides right now?"
 // versus the scanner output which only reports stale-ish rows.
-func consumersDetail(_ context.Context, ctxName, streamName string) string {
-	nc, err := natsctx.Connect(ctxName)
+func consumersDetail(ctx context.Context, ctxName, streamName string) string {
+	nc, err := natsctx.Connect(ctx, ctxName)
 	if err != nil {
 		return fmt.Sprintf("connect %s: %v", ctxName, err)
 	}
 	defer nc.Close()
 
-	mgr, err := jsm.New(nc.Conn)
+	mgr, err := nc.Manager()
 	if err != nil {
 		return fmt.Sprintf("jsm: %v", err)
 	}
@@ -43,7 +41,7 @@ func consumersDetail(_ context.Context, ctxName, streamName string) string {
 		return fmt.Sprintf("**`%s` / `%s`** has no consumers", ctxName, streamName)
 	}
 
-	sort.Strings(names)
+	slices.Sort(names)
 
 	now := time.Now()
 	rows := make([][]string, 0, len(names))

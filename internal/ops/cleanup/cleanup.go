@@ -13,7 +13,9 @@
 //
 //  2. Per-entry deletes via the raw `$JS.API.CONSUMER.DELETE` subject,
 //     so consumer names starting with `-` (which the nats CLI rejects
-//     as flags) are handled the same way as any other name.
+//     as flags) are handled the same way as any other name. The `$JS.API`
+//     prefix follows the cluster's context (Options.APIPrefix) so a
+//     JetStream domain or a custom API prefix works.
 //
 //  3. Protection: a consumer whose lifecycle belongs to something else — a
 //     NACK Consumer CR, Terraform, any GitOps pipeline — is never deleted,
@@ -39,8 +41,11 @@ import (
 )
 
 const (
-	jsAPIInfoSubject   = "$JS.API.CONSUMER.INFO.%s.%s"
-	jsAPIDeleteSubject = "$JS.API.CONSUMER.DELETE.%s.%s"
+	// DefaultAPIPrefix is the JetStream API subject prefix used when
+	// Options.APIPrefix is nil.
+	DefaultAPIPrefix   = "$JS.API"
+	jsAPIInfoSubject   = "%s.CONSUMER.INFO.%s.%s"
+	jsAPIDeleteSubject = "%s.CONSUMER.DELETE.%s.%s"
 	jsAPITimeout       = 15 * time.Second
 	errCodeNotFound    = 10014
 )
@@ -101,6 +106,10 @@ type Options struct {
 	// Protect, when non-nil, vetoes deletion of consumers owned by an
 	// external controller. A nil Protector protects nothing.
 	Protect *protect.Protector
+	// APIPrefix, when non-nil, returns the JetStream API subject prefix of
+	// a cluster (natsctx.APIPrefix for natscli contexts). Nil means
+	// DefaultAPIPrefix for every cluster.
+	APIPrefix func(cluster string) (string, error)
 }
 
 // Apply groups the manifest entries by cluster, dials each cluster once
@@ -118,7 +127,16 @@ func Apply(ctx context.Context, m *manifest.Manifest, opts Options) (*Result, er
 			return result, err
 		}
 
+		prefix := DefaultAPIPrefix
+
 		nc, closeFn, err := opts.Connect(cluster)
+		if err == nil && opts.APIPrefix != nil {
+			prefix, err = opts.APIPrefix(cluster)
+			if err != nil {
+				closeFn()
+			}
+		}
+
 		if err != nil {
 			// Connection failures cover *every* entry on that cluster;
 			// record one event per entry so the audit trail is complete.
@@ -136,14 +154,14 @@ func Apply(ctx context.Context, m *manifest.Manifest, opts Options) (*Result, er
 			continue
 		}
 
-		applyOnCluster(nc, cluster, entries, m.GeneratedAt, opts, result)
+		applyOnCluster(ctx, nc, prefix, cluster, entries, m.GeneratedAt, opts, result)
 		closeFn()
 	}
 
 	return result, nil
 }
 
-func applyOnCluster(nc *nats.Conn, cluster string, entries []manifest.Entry, manifestTime time.Time, opts Options, r *Result) {
+func applyOnCluster(ctx context.Context, nc *nats.Conn, prefix, cluster string, entries []manifest.Entry, manifestTime time.Time, opts Options, r *Result) {
 	for _, e := range entries {
 		ev := Event{Cluster: cluster, Stream: e.Stream, Consumer: e.Consumer}
 
@@ -156,7 +174,7 @@ func applyOnCluster(nc *nats.Conn, cluster string, entries []manifest.Entry, man
 			continue
 		}
 
-		info, gone, err := fetchConsumerInfo(nc, e.Stream, e.Consumer)
+		info, gone, err := fetchConsumerInfo(ctx, nc, prefix, e.Stream, e.Consumer)
 		switch {
 		case gone:
 			ev.Action = ActionGone
@@ -201,7 +219,7 @@ func applyOnCluster(nc *nats.Conn, cluster string, entries []manifest.Entry, man
 			continue
 		}
 
-		if err := deleteConsumer(nc, e.Stream, e.Consumer); err != nil {
+		if err := deleteConsumer(ctx, nc, prefix, e.Stream, e.Consumer); err != nil {
 			ev.Action = ActionFailed
 			ev.Detail = "delete: " + err.Error()
 			r.Events = append(r.Events, ev)
@@ -242,10 +260,19 @@ type consumerDeleteResponse struct {
 	Error   *jsAPIError `json:"error,omitempty"`
 }
 
-func fetchConsumerInfo(nc *nats.Conn, stream, consumer string) (*consumerInfo, bool, error) {
-	subject := fmt.Sprintf(jsAPIInfoSubject, stream, consumer)
+// request sends one JetStream API request, bounded by ctx and by
+// jsAPITimeout, whichever ends first.
+func request(ctx context.Context, nc *nats.Conn, subject string) (*nats.Msg, error) {
+	ctx, cancel := context.WithTimeout(ctx, jsAPITimeout)
+	defer cancel()
 
-	msg, err := nc.Request(subject, nil, jsAPITimeout)
+	return nc.RequestWithContext(ctx, subject, nil)
+}
+
+func fetchConsumerInfo(ctx context.Context, nc *nats.Conn, prefix, stream, consumer string) (*consumerInfo, bool, error) {
+	subject := fmt.Sprintf(jsAPIInfoSubject, prefix, stream, consumer)
+
+	msg, err := request(ctx, nc, subject)
 	if err != nil {
 		return nil, false, fmt.Errorf("request: %w", err)
 	}
@@ -266,10 +293,10 @@ func fetchConsumerInfo(nc *nats.Conn, stream, consumer string) (*consumerInfo, b
 	return &info, false, nil
 }
 
-func deleteConsumer(nc *nats.Conn, stream, consumer string) error {
-	subject := fmt.Sprintf(jsAPIDeleteSubject, stream, consumer)
+func deleteConsumer(ctx context.Context, nc *nats.Conn, prefix, stream, consumer string) error {
+	subject := fmt.Sprintf(jsAPIDeleteSubject, prefix, stream, consumer)
 
-	msg, err := nc.Request(subject, nil, jsAPITimeout)
+	msg, err := request(ctx, nc, subject)
 	if err != nil {
 		return fmt.Errorf("request: %w", err)
 	}

@@ -60,7 +60,7 @@ func checkCommand() *cli.Command {
 
 			ctxName := cmd.String("context")
 
-			nc, err := natsctx.Connect(ctxName)
+			nc, err := natsctx.Connect(ctx, ctxName)
 			if err != nil {
 				return fmt.Errorf("connect %s: %w", ctxName, err)
 			}

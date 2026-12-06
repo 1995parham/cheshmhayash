@@ -2,7 +2,7 @@ package owners
 
 import (
 	"reflect"
-	"sort"
+	"slices"
 	"testing"
 
 	"github.com/1995parham/cheshmhayash/internal/ops/infra/config"
@@ -145,7 +145,7 @@ func TestEmptyRouterMatchesNothing(t *testing.T) {
 		keys = append(keys, k)
 	}
 
-	sort.Strings(keys)
+	slices.Sort(keys)
 
 	if !reflect.DeepEqual(keys, []string{""}) {
 		t.Errorf("group keys=%v want [\"\"]", keys)

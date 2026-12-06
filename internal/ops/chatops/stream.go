@@ -6,22 +6,20 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nats-io/jsm.go"
-
 	"github.com/1995parham/cheshmhayash/internal/ops/infra/natsctx"
 )
 
 // streamDetail renders a thorough single-stream view: configuration,
 // state, replica health. Output is several small sections rather than
 // one giant table so chat readers can scan it.
-func streamDetail(_ context.Context, ctxName, name string) string {
-	nc, err := natsctx.Connect(ctxName)
+func streamDetail(ctx context.Context, ctxName, name string) string {
+	nc, err := natsctx.Connect(ctx, ctxName)
 	if err != nil {
 		return fmt.Sprintf("connect %s: %v", ctxName, err)
 	}
 	defer nc.Close()
 
-	mgr, err := jsm.New(nc.Conn)
+	mgr, err := nc.Manager()
 	if err != nil {
 		return fmt.Sprintf("jsm: %v", err)
 	}

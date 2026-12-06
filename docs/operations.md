@@ -33,7 +33,7 @@ cheshmhayash is the answer to that question. It treats cleanup like a code revie
 
 ## Configuration file
 
-These commands read the same `~/.config/nats/context/*.json` files that `nats context` writes, and a YAML file of their own: scan defaults, context topology (`peer`), protection rules and the bot. The global `--ops-config` flag (or `CHESHMHAYASH_OPS_CONFIG`) names it; the default is `~/.config/cheshmhayash/ops.yaml`, and `~/.config/natsie/config.yaml` is read when it is the only one (these commands used to be the natsie tool). Environment variables prefixed `CHESHMHAYASH_OPS_`, with `__` between sections, override it, for example `CHESHMHAYASH_OPS_DEFAULTS__MIN_PENDING=10000`.
+These commands read the natscli contexts: the `*.json` files that `nats context` writes under `$XDG_CONFIG_HOME/nats/context/` (by default `~/.config/nats/context/`). They are loaded with jsm.go's `natscontext`, the code natscli itself uses, so every field natscli honours works: user and password, token, creds, `nkey` (the path of a seed file), `user_jwt` with `user_seed`, `tls_cert`/`tls_key`/`ca`, `socks_proxy`, `inbox_prefix`, and `jetstream_api_prefix` or `jetstream_domain`. They also read a YAML file of their own: scan defaults, context topology (`peer`), protection rules and the bot. The global `--ops-config` flag (or `CHESHMHAYASH_OPS_CONFIG`) names it; the default is `~/.config/cheshmhayash/ops.yaml`, and `~/.config/natsie/config.yaml` is read when it is the only one (these commands used to be the natsie tool). Environment variables prefixed `CHESHMHAYASH_OPS_`, with `__` between sections, override it, for example `CHESHMHAYASH_OPS_DEFAULTS__MIN_PENDING=10000`.
 
 ## Quick start
 
@@ -61,7 +61,7 @@ cheshmhayash peer check --context prod-a --ghosts-only
 cheshmhayash stream report --context prod-a --format pretty
 ```
 
-cheshmhayash reads from the same `~/.config/nats/context/*.json` files that `nats context` uses — no separate credential handling.
+cheshmhayash reads the same context files that `nats context` uses (under `$XDG_CONFIG_HOME/nats/context/`, by default `~/.config/nats/context/`) — no separate credential handling.
 
 ## The scan → edit → apply workflow
 
@@ -183,6 +183,9 @@ appends every action to a JSONL audit log.
 # ~/.config/cheshmhayash/ops.yaml (or /etc/cheshmhayash/config.yaml in production)
 
 bot:
+  # Cron specs are read in this IANA time zone; empty means UTC. A run that
+  # is still going when its schedule fires again skips that tick.
+  timezone: Asia/Tehran
   schedules:
     # kind defaults to consumer-stale — the only kind that produces a
     # manifest and an approve URL. The others are notify-only reports.
@@ -329,7 +332,10 @@ HTTP listener keep running.
 ### Audit log
 
 Every scan run, approval preview, and apply attempt is appended as one
-JSON object per line to `bot.audit_log`. Rotate it with logrotate or
+JSON object per line to `bot.audit_log`. An auto-delete run writes an
+`auto-delete.start` event before it deletes anything and an `auto-delete`
+event with the outcome afterwards, so a run that dies half-way still shows
+in the log. Rotate it with logrotate or
 similar; the bot opens the file in append mode and does not hold an
 exclusive lock.
 

@@ -141,6 +141,9 @@ contexts:
 bot:
   store: "file://{{ .Values.bot.storePath }}"
   audit_log: {{ .Values.bot.auditLogPath | quote }}
+{{- with .Values.bot.timezone }}
+  timezone: {{ . | quote }}
+{{- end }}
   http:
     listen: ":{{ .Values.bot.service.port }}"
 {{- if .Values.bot.baseUrl }}

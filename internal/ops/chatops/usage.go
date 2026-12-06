@@ -1,12 +1,11 @@
 package chatops
 
 import (
+	"cmp"
 	"context"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
-
-	"github.com/nats-io/jsm.go"
 
 	"github.com/1995parham/cheshmhayash/internal/ops/infra/natsctx"
 )
@@ -16,7 +15,7 @@ const usageTopN = 10
 // usage renders an "where's the capacity going" summary per context.
 // With no target it fans out across every known context so one chat
 // reply tells you the whole bot's footprint.
-func usage(_ context.Context, target string) string {
+func usage(ctx context.Context, target string) string {
 	infos, err := natsctx.List()
 	if err != nil {
 		return "list contexts failed: " + err.Error()
@@ -45,21 +44,21 @@ func usage(_ context.Context, target string) string {
 	var b strings.Builder
 
 	for _, info := range infos {
-		b.WriteString(usageFor(info.Name))
+		b.WriteString(usageFor(ctx, info.Name))
 		b.WriteString("\n")
 	}
 
 	return b.String()
 }
 
-func usageFor(name string) string {
-	nc, err := natsctx.Connect(name)
+func usageFor(ctx context.Context, name string) string {
+	nc, err := natsctx.Connect(ctx, name)
 	if err != nil {
 		return fmt.Sprintf("**`%s`** — connect failed: %v\n", name, err)
 	}
 	defer nc.Close()
 
-	mgr, err := jsm.New(nc.Conn)
+	mgr, err := nc.Manager()
 	if err != nil {
 		return fmt.Sprintf("**`%s`** — jsm: %v\n", name, err)
 	}
@@ -107,7 +106,7 @@ func usageFor(name string) string {
 		totalConsumers += state.Consumers
 	}
 
-	sort.Slice(entries, func(i, j int) bool { return entries[i].bytes > entries[j].bytes })
+	slices.SortFunc(entries, func(a, b entry) int { return cmp.Compare(b.bytes, a.bytes) })
 
 	var b strings.Builder
 

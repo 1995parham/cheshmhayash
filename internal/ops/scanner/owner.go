@@ -1,12 +1,11 @@
 package scanner
 
 import (
+	"cmp"
 	"context"
-	"fmt"
-	"sort"
+	"slices"
+	"strings"
 	"time"
-
-	"github.com/nats-io/jsm.go"
 
 	"github.com/1995parham/cheshmhayash/internal/ops/infra/natsctx"
 )
@@ -40,9 +39,9 @@ func ResolveOwner(ctx context.Context, conns []*natsctx.Conn, subject string, op
 	var matches []OwnerMatch
 
 	for _, nc := range conns {
-		mgr, err := jsm.New(nc.Conn)
+		mgr, err := nc.Manager()
 		if err != nil {
-			return nil, fmt.Errorf("jsm.New(%s): %w", nc.Name, err)
+			return nil, err
 		}
 
 		streamNames, err := mgr.StreamNames(nil)
@@ -92,25 +91,15 @@ func ResolveOwner(ctx context.Context, conns []*natsctx.Conn, subject string, op
 // sortOwnerMatches orders matches with active consumers first, then by most
 // recent ack, then by cluster/stream/consumer for a stable result.
 func sortOwnerMatches(matches []OwnerMatch) {
-	sort.Slice(matches, func(i, j int) bool {
-		ai, aj := matches[i].Status == StatusActive, matches[j].Status == StatusActive
-		if ai != aj {
-			return ai
-		}
-
-		if !matches[i].LastAck.Equal(matches[j].LastAck) {
-			return matches[i].LastAck.After(matches[j].LastAck)
-		}
-
-		if matches[i].Cluster != matches[j].Cluster {
-			return matches[i].Cluster < matches[j].Cluster
-		}
-
-		if matches[i].Stream != matches[j].Stream {
-			return matches[i].Stream < matches[j].Stream
-		}
-
-		return matches[i].Consumer < matches[j].Consumer
+	// Active first, then the most recent ack, then by name.
+	slices.SortFunc(matches, func(a, b OwnerMatch) int {
+		return cmp.Or(
+			compareFirst(a.Status == StatusActive, b.Status == StatusActive),
+			b.LastAck.Compare(a.LastAck),
+			strings.Compare(a.Cluster, b.Cluster),
+			strings.Compare(a.Stream, b.Stream),
+			strings.Compare(a.Consumer, b.Consumer),
+		)
 	})
 }
 

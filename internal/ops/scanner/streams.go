@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/nats-io/jsm.go"
 	"github.com/nats-io/jsm.go/api"
 
 	"github.com/1995parham/cheshmhayash/internal/ops/infra/natsctx"
@@ -36,9 +35,9 @@ func IsUnlimited(cfg api.StreamConfig) bool {
 // skipped rather than failing the whole scan — a report should surface what
 // it can.
 func ScanUnlimitedStreams(ctx context.Context, nc *natsctx.Conn) ([]StreamRow, error) {
-	mgr, err := jsm.New(nc.Conn)
+	mgr, err := nc.Manager()
 	if err != nil {
-		return nil, fmt.Errorf("jsm.New: %w", err)
+		return nil, err
 	}
 
 	names, err := mgr.StreamNames(nil)

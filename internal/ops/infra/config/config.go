@@ -64,7 +64,10 @@ type ContextOptions struct {
 // schedule produces manifests, the store persists them, the notify list
 // announces them, and the HTTP listener exposes them.
 type Bot struct {
-	Schedules  []Schedule `koanf:"schedules"`
+	Schedules []Schedule `koanf:"schedules"`
+	// Timezone is the IANA zone (e.g. Asia/Tehran) every schedule's cron
+	// spec is read in. Empty means UTC, whatever the host's zone is.
+	Timezone   string     `koanf:"timezone"`
 	Notify     []string   `koanf:"notify"`
 	Owners     []Owner    `koanf:"owners"`
 	Store      string     `koanf:"store"`

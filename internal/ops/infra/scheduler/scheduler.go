@@ -1,45 +1,64 @@
 // Package scheduler wraps robfig/cron/v3 with the cheshmhayash job shape.
 //
 // A Job carries the name (for logs), the cron spec, and a Run function
-// that takes a context. The wrapper is a thin layer: cron spec parsing,
-// concurrency control, and shutdown semantics all delegate to upstream.
+// that takes a context. Cron spec parsing and the clock delegate to
+// upstream; the wrapper adds three things: every run gets a context that
+// Stop cancels, a job that is still running when its next tick comes is
+// skipped rather than run twice, and specs are read in an explicit time
+// zone (UTC unless the caller passes another).
 package scheduler
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"time"
 
 	"github.com/robfig/cron/v3"
 )
 
 // Job is one scheduled task. Run is called every time the cron Spec fires;
 // errors are logged via the Scheduler's logger but do not cancel the
-// schedule.
+// schedule. Run must return when its context is cancelled.
 type Job struct {
 	Name string
 	Spec string
 	Run  func(context.Context) error
 }
 
-// Logger is the minimal interface the scheduler uses to log job
-// outcomes. Pass nil to silence.
-type Logger interface {
-	Printf(format string, args ...any)
-}
-
 // Scheduler runs Jobs on a shared cron clock.
 type Scheduler struct {
-	cron *cron.Cron
-	log  Logger
+	cron   *cron.Cron
+	log    *slog.Logger
+	ctx    context.Context //nolint:containedctx // root of every job run; Stop cancels it
+	cancel context.CancelFunc
 }
 
 // New constructs a Scheduler. Cron specs use the standard 5-field syntax
 // (minute hour dom month dow); descriptors like @daily are also accepted.
-func New(log Logger) *Scheduler {
+// Specs are read in loc; a nil loc means UTC. A nil logger discards logs.
+func New(logger *slog.Logger, loc *time.Location) *Scheduler {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+
+	if loc == nil {
+		loc = time.UTC
+	}
+
+	cl := cronLogger{log: logger}
+	ctx, cancel := context.WithCancel(context.Background())
+
 	return &Scheduler{
-		cron: cron.New(),
-		log:  log,
+		cron: cron.New(
+			cron.WithLocation(loc),
+			cron.WithLogger(cl),
+			cron.WithChain(cron.Recover(cl), cron.SkipIfStillRunning(cl)),
+		),
+		log:    logger,
+		ctx:    ctx,
+		cancel: cancel,
 	}
 }
 
@@ -64,9 +83,8 @@ func (s *Scheduler) Add(j Job) error {
 
 func (s *Scheduler) wrap(j Job) func() {
 	return func() {
-		ctx := context.Background()
-		if err := j.Run(ctx); err != nil && s.log != nil {
-			s.log.Printf("job %s: %v", j.Name, err)
+		if err := j.Run(s.ctx); err != nil {
+			s.log.Error("job failed", "job", j.Name, "error", err)
 		}
 	}
 }
@@ -74,11 +92,29 @@ func (s *Scheduler) wrap(j Job) func() {
 // Start begins ticking. Non-blocking; jobs run in their own goroutines.
 func (s *Scheduler) Start() { s.cron.Start() }
 
-// Stop blocks until all in-flight jobs finish, or ctx is canceled.
+// Stop stops the clock and lets in-flight jobs finish until ctx ends; then
+// it cancels the context every job run received, so a job still running
+// gives up. Stop returns once the jobs finished or ctx ended, whichever
+// comes first.
 func (s *Scheduler) Stop(ctx context.Context) {
-	stopped := s.cron.Stop().Done()
+	defer s.cancel()
+
 	select {
-	case <-stopped:
+	case <-s.cron.Stop().Done():
 	case <-ctx.Done():
 	}
+}
+
+// cronLogger sends robfig/cron's own messages (skipped runs, recovered
+// panics) to slog.
+type cronLogger struct {
+	log *slog.Logger
+}
+
+func (l cronLogger) Info(msg string, keysAndValues ...any) {
+	l.log.Info("cron: "+msg, keysAndValues...)
+}
+
+func (l cronLogger) Error(err error, msg string, keysAndValues ...any) {
+	l.log.Error("cron: "+msg, append(keysAndValues, "error", err)...)
 }

@@ -4,9 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -41,15 +42,18 @@ type dispatcher struct {
 	perOwner map[string][]notify.Notifier
 }
 
-// botConnector is the cleanup.Connector for the running bot — same shape
-// as the CLI's, but kept here so the bot package owns its NATS dialer.
-func botConnector(cluster string) (*nats.Conn, func(), error) {
-	nc, err := natsctx.Connect(cluster)
-	if err != nil {
-		return nil, nil, fmt.Errorf("connect %s: %w", cluster, err)
-	}
+// botConnector returns the cleanup.Connector for the running bot — same
+// shape as the CLI's, but kept here so the bot package owns its NATS dialer.
+// Each dial is bounded by ctx.
+func botConnector(ctx context.Context) cleanup.Connector {
+	return func(cluster string) (*nats.Conn, func(), error) {
+		nc, err := natsctx.Connect(ctx, cluster)
+		if err != nil {
+			return nil, nil, fmt.Errorf("connect %s: %w", cluster, err)
+		}
 
-	return nc.Conn, nc.Close, nil
+		return nc.Conn, nc.Close, nil
+	}
 }
 
 const (
@@ -67,13 +71,18 @@ func serveCommand() *cli.Command {
 				return err
 			}
 
-			return serve(ctx, cfg)
+			return serve(ctx, cfg, slog.Default().With("component", "bot"))
 		},
 	}
 }
 
-func serve(ctx context.Context, cfg *config.Config) error {
+func serve(ctx context.Context, cfg *config.Config, logger *slog.Logger) error {
 	if err := validateBotConfig(&cfg.Bot); err != nil {
+		return err
+	}
+
+	loc, err := scheduleLocation(cfg.Bot.Timezone)
+	if err != nil {
 		return err
 	}
 
@@ -101,11 +110,33 @@ func serve(ctx context.Context, cfg *config.Config) error {
 
 	defer func() { _ = auditLog.Close() }()
 
-	logger := log.New(os.Stderr, "cheshmhayash ", log.LstdFlags|log.Lmsgprefix)
+	// Deps the chat command dispatcher needs. Both transports use the
+	// same set — HTTP slash and the Mattermost WebSocket listener both
+	// route through chatops.Dispatch.
+	deps := chatops.Deps{
+		Store:      manifestStore,
+		Audit:      auditLog,
+		BaseURL:    cfg.Bot.HTTP.BaseURL,
+		SigningKey: cfg.Bot.SigningKey,
+	}
+
+	// A misconfigured Mattermost block (missing token, empty server) is
+	// fatal — there's no point pretending to listen when the config is
+	// unusable — so it is built before anything starts. A *Mattermost-side*
+	// failure (REST unreachable, team not yet joined) is recoverable: the
+	// listener logs and retries in its own goroutine, and the scheduler and
+	// HTTP listener keep running without it.
+	var listener *mattermost.Listener
+	if cfg.Bot.Mattermost.Enabled {
+		listener, err = newMattermostListener(cfg.Bot.Mattermost, deps, logger)
+		if err != nil {
+			return fmt.Errorf("mattermost listener: %w", err)
+		}
+	}
 
 	met := metrics.New(version.String())
 
-	sched := scheduler.New(logger)
+	sched := scheduler.New(logger, loc)
 
 	for _, s := range cfg.Bot.Schedules {
 		var job scheduler.Job
@@ -121,94 +152,133 @@ func serve(ctx context.Context, cfg *config.Config) error {
 			job = buildScanJob(s, manifestStore, dispatch, cfg.Bot.HTTP.BaseURL, cfg.Bot.SigningKey, auditLog, met, guard, logger)
 		}
 
-		if err := sched.Add(job); err != nil { //nolint:contextcheck // job carries its own ctx via Job.Run
+		if err := sched.Add(job); err != nil {
 			return fmt.Errorf("add schedule %s: %w", s.Name, err)
 		}
 	}
 
-	sched.Start()
-	logger.Printf("bot started: schedules=%d notify=%d owners=%d store=%s",
-		len(cfg.Bot.Schedules), len(dispatch.global), len(dispatch.perOwner), manifestStore.Name())
+	// runCtx stops the HTTP and Mattermost goroutines; it ends with ctx or
+	// when the HTTP listener stops by itself.
+	runCtx, stopRun := context.WithCancel(ctx)
+	defer stopRun()
+
+	var workers sync.WaitGroup
 
 	httpErrCh := make(chan error, 1)
-
-	// Deps the chat command dispatcher needs. Both transports use the
-	// same set — HTTP slash and the Mattermost WebSocket listener both
-	// route through chatops.Dispatch.
-	deps := chatops.Deps{
-		Store:      manifestStore,
-		Audit:      auditLog,
-		BaseURL:    cfg.Bot.HTTP.BaseURL,
-		SigningKey: cfg.Bot.SigningKey,
-	}
 
 	if cfg.Bot.HTTP.Listen != "" {
 		server := httpsrv.New(cfg.Bot.HTTP.Listen, manifestStore,
 			httpsrv.Options{
 				SigningKey: cfg.Bot.SigningKey,
-				Connector:  botConnector,
-				Audit:      auditLog,
-				BaseURL:    cfg.Bot.HTTP.BaseURL,
-				Metrics:    met,
-				Protect:    guard,
+				// An approval that is running when shutdown starts may
+				// still dial its remaining clusters; the HTTP server's
+				// graceful timeout bounds it.
+				Connector: botConnector(context.WithoutCancel(ctx)),
+				Audit:     auditLog,
+				BaseURL:   cfg.Bot.HTTP.BaseURL,
+				Metrics:   met,
+				Protect:   guard,
 			},
-			logger,
+			// httpsrv still logs through the standard library logger.
+			slog.NewLogLogger(logger.With("component", "bot-http").Handler(), slog.LevelInfo),
 		)
 
-		go func() {
-			logger.Printf("http listener: %s", cfg.Bot.HTTP.Listen)
+		logger.Info("http listener", "listen", cfg.Bot.HTTP.Listen)
 
-			httpErrCh <- server.Start(ctx)
-		}()
+		workers.Go(func() { httpErrCh <- server.Start(runCtx) })
 	} else {
-		logger.Print("http listener: disabled (no bot.http.listen configured)")
+		logger.Info("http listener disabled: no bot.http.listen configured")
 	}
 
-	if cfg.Bot.Mattermost.Enabled {
-		// A misconfigured block (missing token, empty server) is still
-		// fatal — there's no point pretending to listen when the
-		// config is unusable. But a *Mattermost-side* failure (REST
-		// unreachable, team not yet joined) is recoverable: the
-		// listener logs and retries forever in its own goroutine, and
-		// the scheduler + HTTP listener keep running without it.
-		if err := startMattermostListener(ctx, cfg.Bot.Mattermost, deps, logger); err != nil {
-			return fmt.Errorf("mattermost listener: %w", err)
-		}
+	if listener != nil {
+		workers.Go(func() { _ = listener.Run(runCtx) })
 	}
+
+	sched.Start()
+	logger.Info("bot started",
+		"schedules", len(cfg.Bot.Schedules), "notify", len(dispatch.global),
+		"owners", len(dispatch.perOwner), "store", manifestStore.Name(), "timezone", loc.String())
+
+	var runErr error
 
 	select {
 	case <-ctx.Done():
 	case err := <-httpErrCh:
-		if err != nil {
-			logger.Printf("http server stopped early: %v", err)
+		// The listener stopped while ctx is still live: a bind failure or
+		// a crash. The bot must not run on without the approval endpoint,
+		// so stop and report it.
+		if err == nil {
+			err = errors.New("stopped unexpectedly")
 		}
+
+		runErr = fmt.Errorf("http listener: %w", err)
+		logger.Error("http listener stopped early", "error", err)
 	}
 
-	logger.Print("shutting down...")
+	logger.Info("shutting down")
+	stopRun()
 
-	// Use a fresh ctx for shutdown — the parent has already been canceled
-	// (that's how we got here) and we still want shutdownTimeout to apply.
-	stopCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	// The parent ctx is already done (that's how we got here), so the
+	// shutdown deadline hangs off a context that keeps its values but not
+	// its cancellation.
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
 	defer cancel()
 
-	sched.Stop(stopCtx) //nolint:contextcheck // shutdown deliberately uses a fresh deadline, see comment above
-	logger.Print("stopped")
+	sched.Stop(stopCtx)
 
-	return nil
+	if !waitFor(stopCtx, &workers) {
+		logger.Warn("shutdown deadline passed before the http and mattermost listeners stopped",
+			"timeout", shutdownTimeout)
+	}
+
+	logger.Info("stopped")
+
+	return runErr
 }
 
-// startMattermostListener resolves the bot token (file > inline),
-// constructs the Listener, and launches its Run goroutine. Only
-// configuration errors (missing/unreadable token, missing required
-// field) are fatal — Listener.Run handles transient Mattermost
-// failures itself with retry + backoff, so a Mattermost outage at
-// pod start no longer crashes the scheduler.
-func startMattermostListener(ctx context.Context, cfg config.Mattermost, deps chatops.Deps, logger *log.Logger) error {
+// waitFor waits for wg until ctx ends. It reports whether wg finished.
+func waitFor(ctx context.Context, wg *sync.WaitGroup) bool {
+	done := make(chan struct{})
+
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// scheduleLocation returns the time zone the cron specs are read in: the
+// IANA name in bot.timezone, or UTC when it is empty.
+func scheduleLocation(name string) (*time.Location, error) {
+	if name == "" {
+		return time.UTC, nil
+	}
+
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		return nil, fmt.Errorf("bot.timezone %q: %w", name, err)
+	}
+
+	return loc, nil
+}
+
+// newMattermostListener resolves the bot token (file > inline) and
+// constructs the Listener. Only configuration errors (missing/unreadable
+// token, missing required field) are fatal — Listener.Run handles
+// transient Mattermost failures itself with retry + backoff, so a
+// Mattermost outage at pod start does not crash the scheduler.
+func newMattermostListener(cfg config.Mattermost, deps chatops.Deps, logger *slog.Logger) (*mattermost.Listener, error) {
 	token := cfg.Token
 	if cfg.TokenFile != "" {
 		raw, err := os.ReadFile(cfg.TokenFile)
 		if err != nil {
-			return fmt.Errorf("read token_file: %w", err)
+			return nil, fmt.Errorf("read token_file: %w", err)
 		}
 
 		token = strings.TrimSpace(string(raw))
@@ -220,16 +290,12 @@ func startMattermostListener(ctx context.Context, cfg config.Mattermost, deps ch
 		Team:    cfg.Team,
 		Channel: cfg.Channel,
 		Trigger: cfg.Trigger,
-	}, deps, logger)
+	}, deps, logger.With("component", "bot-mattermost"))
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	go func() {
-		_ = listener.Run(ctx)
-	}()
-
-	return nil
+	return listener, nil
 }
 
 func validateBotConfig(b *config.Bot) error {
@@ -264,6 +330,10 @@ func validateBotConfig(b *config.Bot) error {
 			return fmt.Errorf("bot.schedules[%d]: auto_delete is only valid for kind %q, not %q",
 				i, config.KindConsumerStale, s.Kind)
 		}
+	}
+
+	if _, err := scheduleLocation(b.Timezone); err != nil {
+		return err
 	}
 
 	return nil
@@ -313,7 +383,7 @@ func buildDispatcher(b config.Bot) (*dispatcher, error) {
 
 // buildScanJob captures one schedule's settings and returns the function
 // the scheduler will fire on the cron clock.
-func buildScanJob(s config.Schedule, manifestStore store.Store, dispatch *dispatcher, baseURL, signingKey string, auditLog *audit.Logger, met *metrics.Metrics, guard *protect.Protector, logger *log.Logger) scheduler.Job {
+func buildScanJob(s config.Schedule, manifestStore store.Store, dispatch *dispatcher, baseURL, signingKey string, auditLog *audit.Logger, met *metrics.Metrics, guard *protect.Protector, logger *slog.Logger) scheduler.Job {
 	return scheduler.Job{
 		Name: s.Name,
 		Spec: s.Cron,
@@ -330,7 +400,7 @@ func buildScanJob(s config.Schedule, manifestStore store.Store, dispatch *dispat
 // buildStreamCheckJob captures a stream-unlimited schedule and returns the
 // function the scheduler fires. Unlike a scan job it produces no manifest and
 // no approve URL — it is a notify-only report (cheshmhayash never deletes a stream).
-func buildStreamCheckJob(s config.Schedule, dispatch *dispatcher, auditLog *audit.Logger, met *metrics.Metrics, logger *log.Logger) scheduler.Job {
+func buildStreamCheckJob(s config.Schedule, dispatch *dispatcher, auditLog *audit.Logger, met *metrics.Metrics, logger *slog.Logger) scheduler.Job {
 	return scheduler.Job{
 		Name: s.Name,
 		Spec: s.Cron,
@@ -344,11 +414,11 @@ func buildStreamCheckJob(s config.Schedule, dispatch *dispatcher, auditLog *audi
 	}
 }
 
-func runStreamCheck(ctx context.Context, s config.Schedule, dispatch *dispatcher, auditLog *audit.Logger, logger *log.Logger) (int, error) {
+func runStreamCheck(ctx context.Context, s config.Schedule, dispatch *dispatcher, auditLog *audit.Logger, logger *slog.Logger) (int, error) {
 	scanCtx, cancel := context.WithTimeout(ctx, scanTimeout)
 	defer cancel()
 
-	nc, err := natsctx.Connect(s.Context)
+	nc, err := natsctx.Connect(ctx, s.Context)
 	if err != nil {
 		return 0, fmt.Errorf("connect %s: %w", s.Context, err)
 	}
@@ -359,7 +429,7 @@ func runStreamCheck(ctx context.Context, s config.Schedule, dispatch *dispatcher
 		return 0, fmt.Errorf("stream check: %w", err)
 	}
 
-	logger.Printf("schedule=%s unlimited-streams=%d", s.Name, len(rows))
+	logger.Info("stream check done", "schedule", s.Name, "unlimited_streams", len(rows))
 
 	_ = auditLog.Log(audit.Event{Kind: "stream-check", Schedule: s.Name, Entries: len(rows)})
 
@@ -371,7 +441,7 @@ func runStreamCheck(ctx context.Context, s config.Schedule, dispatch *dispatcher
 	msg := buildStreamCheckMessage(s, rows)
 	for _, n := range dispatch.global {
 		if err := n.Post(ctx, msg); err != nil {
-			logger.Printf("notify global sink=%s: %v", n.Name(), err)
+			logger.Error("notify failed", "sink", n.Name(), "error", err)
 		}
 	}
 
@@ -380,7 +450,7 @@ func runStreamCheck(ctx context.Context, s config.Schedule, dispatch *dispatcher
 
 // buildPeerCheckJob captures a peer-check schedule. Notify-only: it reports
 // ghost peers but never evicts one (peer-remove is a deliberate human action).
-func buildPeerCheckJob(s config.Schedule, dispatch *dispatcher, auditLog *audit.Logger, met *metrics.Metrics, logger *log.Logger) scheduler.Job {
+func buildPeerCheckJob(s config.Schedule, dispatch *dispatcher, auditLog *audit.Logger, met *metrics.Metrics, logger *slog.Logger) scheduler.Job {
 	return scheduler.Job{
 		Name: s.Name,
 		Spec: s.Cron,
@@ -394,11 +464,11 @@ func buildPeerCheckJob(s config.Schedule, dispatch *dispatcher, auditLog *audit.
 	}
 }
 
-func runPeerCheck(ctx context.Context, s config.Schedule, dispatch *dispatcher, auditLog *audit.Logger, logger *log.Logger) (int, error) {
+func runPeerCheck(ctx context.Context, s config.Schedule, dispatch *dispatcher, auditLog *audit.Logger, logger *slog.Logger) (int, error) {
 	scanCtx, cancel := context.WithTimeout(ctx, scanTimeout)
 	defer cancel()
 
-	nc, err := natsctx.Connect(s.Context)
+	nc, err := natsctx.Connect(ctx, s.Context)
 	if err != nil {
 		return 0, fmt.Errorf("connect %s: %w", s.Context, err)
 	}
@@ -411,7 +481,7 @@ func runPeerCheck(ctx context.Context, s config.Schedule, dispatch *dispatcher, 
 
 	ghosts := scanner.GhostPeers(rows)
 
-	logger.Printf("schedule=%s ghost-peers=%d", s.Name, len(ghosts))
+	logger.Info("peer check done", "schedule", s.Name, "ghost_peers", len(ghosts))
 
 	_ = auditLog.Log(audit.Event{Kind: "peer-check", Schedule: s.Name, Entries: len(ghosts)})
 
@@ -423,7 +493,7 @@ func runPeerCheck(ctx context.Context, s config.Schedule, dispatch *dispatcher, 
 	msg := buildPeerCheckMessage(s, ghosts)
 	for _, n := range dispatch.global {
 		if err := n.Post(ctx, msg); err != nil {
-			logger.Printf("notify global sink=%s: %v", n.Name(), err)
+			logger.Error("notify failed", "sink", n.Name(), "error", err)
 		}
 	}
 
@@ -432,7 +502,7 @@ func runPeerCheck(ctx context.Context, s config.Schedule, dispatch *dispatcher, 
 
 // buildStreamReportJob captures a stream-report schedule. Notify-only: it flags
 // under-replicated streams (raising replication is a human stream edit).
-func buildStreamReportJob(s config.Schedule, dispatch *dispatcher, auditLog *audit.Logger, met *metrics.Metrics, logger *log.Logger) scheduler.Job {
+func buildStreamReportJob(s config.Schedule, dispatch *dispatcher, auditLog *audit.Logger, met *metrics.Metrics, logger *slog.Logger) scheduler.Job {
 	return scheduler.Job{
 		Name: s.Name,
 		Spec: s.Cron,
@@ -446,11 +516,11 @@ func buildStreamReportJob(s config.Schedule, dispatch *dispatcher, auditLog *aud
 	}
 }
 
-func runStreamReport(ctx context.Context, s config.Schedule, dispatch *dispatcher, auditLog *audit.Logger, logger *log.Logger) (int, error) {
+func runStreamReport(ctx context.Context, s config.Schedule, dispatch *dispatcher, auditLog *audit.Logger, logger *slog.Logger) (int, error) {
 	scanCtx, cancel := context.WithTimeout(ctx, scanTimeout)
 	defer cancel()
 
-	nc, err := natsctx.Connect(s.Context)
+	nc, err := natsctx.Connect(ctx, s.Context)
 	if err != nil {
 		return 0, fmt.Errorf("connect %s: %w", s.Context, err)
 	}
@@ -463,7 +533,7 @@ func runStreamReport(ctx context.Context, s config.Schedule, dispatch *dispatche
 
 	under := scanner.UnderReplicated(rows)
 
-	logger.Printf("schedule=%s under-replicated-streams=%d", s.Name, len(under))
+	logger.Info("stream report done", "schedule", s.Name, "under_replicated_streams", len(under))
 
 	_ = auditLog.Log(audit.Event{Kind: "stream-report", Schedule: s.Name, Entries: len(under)})
 
@@ -475,18 +545,18 @@ func runStreamReport(ctx context.Context, s config.Schedule, dispatch *dispatche
 	msg := buildStreamReportMessage(s, under, scanner.PlacementSkew(rows))
 	for _, n := range dispatch.global {
 		if err := n.Post(ctx, msg); err != nil {
-			logger.Printf("notify global sink=%s: %v", n.Name(), err)
+			logger.Error("notify failed", "sink", n.Name(), "error", err)
 		}
 	}
 
 	return len(under), nil
 }
 
-func runScan(ctx context.Context, s config.Schedule, manifestStore store.Store, dispatch *dispatcher, baseURL, signingKey string, auditLog *audit.Logger, guard *protect.Protector, logger *log.Logger) (int, error) {
+func runScan(ctx context.Context, s config.Schedule, manifestStore store.Store, dispatch *dispatcher, baseURL, signingKey string, auditLog *audit.Logger, guard *protect.Protector, logger *slog.Logger) (int, error) {
 	scanCtx, cancel := context.WithTimeout(ctx, scanTimeout)
 	defer cancel()
 
-	nc, err := natsctx.Connect(s.Context)
+	nc, err := natsctx.Connect(ctx, s.Context)
 	if err != nil {
 		return 0, fmt.Errorf("connect %s: %w", s.Context, err)
 	}
@@ -494,7 +564,7 @@ func runScan(ctx context.Context, s config.Schedule, manifestStore store.Store, 
 
 	var peer *natsctx.Conn
 	if s.PeerContext != "" {
-		peer, err = natsctx.Connect(s.PeerContext)
+		peer, err = natsctx.Connect(ctx, s.PeerContext)
 		if err != nil {
 			return 0, fmt.Errorf("connect peer %s: %w", s.PeerContext, err)
 		}
@@ -514,7 +584,7 @@ func runScan(ctx context.Context, s config.Schedule, manifestStore store.Store, 
 	}
 
 	m := buildManifest(s, rows)
-	logger.Printf("schedule=%s entries=%d", s.Name, len(m.Entries))
+	logger.Info("scan done", "schedule", s.Name, "entries", len(m.Entries))
 
 	if len(m.Entries) == 0 {
 		_ = auditLog.Log(audit.Event{Kind: "scan", Schedule: s.Name, Entries: 0})
@@ -547,16 +617,21 @@ func runScan(ctx context.Context, s config.Schedule, manifestStore store.Store, 
 // consumer owned by an external controller is refused outright. The manifest
 // is still built (it is the input to Apply) and the outcome still lands in
 // the audit log, so an auto-delete run is as reconstructible after the fact
-// as an approved one.
-func autoDelete(ctx context.Context, s config.Schedule, m *manifest.Manifest, dispatch *dispatcher, auditLog *audit.Logger, guard *protect.Protector, logger *log.Logger) (int, error) {
+// as an approved one. An "auto-delete.start" event is written before the
+// first delete, so a run that dies half-way (a crash, a kill at shutdown)
+// still leaves a trace of having started.
+func autoDelete(ctx context.Context, s config.Schedule, m *manifest.Manifest, dispatch *dispatcher, auditLog *audit.Logger, guard *protect.Protector, logger *slog.Logger) (int, error) {
 	skipActivePeers(m)
 
+	_ = auditLog.Log(audit.Event{Kind: "auto-delete.start", Schedule: s.Name, Entries: len(m.Entries)})
+
 	result, err := cleanup.Apply(ctx, m, cleanup.Options{
-		Connect: botConnector,
-		Protect: guard,
+		Connect:   botConnector(ctx),
+		APIPrefix: natsctx.APIPrefix,
+		Protect:   guard,
 	})
 
-	logger.Printf("schedule=%s auto-delete: %s", s.Name, result.Summary())
+	logger.Info("auto-delete done", "schedule", s.Name, "result", result.Summary(), "error", err)
 
 	_ = auditLog.Log(audit.Event{
 		Kind: "auto-delete", Schedule: s.Name, Entries: len(m.Entries),
@@ -570,7 +645,7 @@ func autoDelete(ctx context.Context, s config.Schedule, m *manifest.Manifest, di
 		msg := buildAutoDeleteMessage(s, result)
 		for _, n := range dispatch.global {
 			if postErr := n.Post(ctx, msg); postErr != nil {
-				logger.Printf("notify global sink=%s: %v", n.Name(), postErr)
+				logger.Error("notify failed", "sink", n.Name(), "error", postErr)
 			}
 		}
 	}
@@ -642,7 +717,7 @@ func buildAutoDeleteMessage(s config.Schedule, r *cleanup.Result) notify.Message
 // post fans the manifest out: per-owner subset messages to each owner's
 // notify list (no approve URL — owners get visibility, not approval),
 // and the full manifest with the signed approve URL to the global list.
-func (d *dispatcher) post(ctx context.Context, s config.Schedule, m *manifest.Manifest, id, baseURL, signingKey string, logger *log.Logger) {
+func (d *dispatcher) post(ctx context.Context, s config.Schedule, m *manifest.Manifest, id, baseURL, signingKey string, logger *slog.Logger) {
 	if len(d.perOwner) > 0 {
 		grouped := d.router.Group(m.Entries)
 		for ownerName, entries := range grouped {
@@ -654,7 +729,7 @@ func (d *dispatcher) post(ctx context.Context, s config.Schedule, m *manifest.Ma
 			msg := buildOwnerMessage(s, ownerName, entries)
 			for _, n := range sinks {
 				if err := n.Post(ctx, msg); err != nil {
-					logger.Printf("notify owner=%s sink=%s: %v", ownerName, n.Name(), err)
+					logger.Error("notify failed", "owner", ownerName, "sink", n.Name(), "error", err)
 				}
 			}
 		}
@@ -663,7 +738,7 @@ func (d *dispatcher) post(ctx context.Context, s config.Schedule, m *manifest.Ma
 	master := buildMessage(s, m, id, baseURL, signingKey)
 	for _, n := range d.global {
 		if err := n.Post(ctx, master); err != nil {
-			logger.Printf("notify global sink=%s: %v", n.Name(), err)
+			logger.Error("notify failed", "sink", n.Name(), "error", err)
 		}
 	}
 }

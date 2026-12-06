@@ -8,7 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 
@@ -121,7 +121,7 @@ func (f *File) List(_ context.Context) ([]string, error) {
 		ids = append(ids, strings.TrimSuffix(name, manifestExt))
 	}
 
-	sort.Strings(ids)
+	slices.Sort(ids)
 
 	return ids, nil
 }
