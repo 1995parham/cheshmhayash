@@ -5,6 +5,8 @@ description: Every tool of the cheshmhayash MCP server, with its arguments and t
 
 Every tool takes `cluster`: a cluster name from `settings.toml`. Call `cluster_list` to see them.
 
+Each tool carries MCP annotations: read tools have `readOnlyHint`, write tools have `destructiveHint`, and all have `openWorldHint: false` because they only reach the configured clusters. A client can use the hints to ask before it runs a write tool.
+
 ## Read tools
 
 These are always registered.

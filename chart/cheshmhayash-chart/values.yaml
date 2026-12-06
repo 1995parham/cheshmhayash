@@ -200,6 +200,11 @@ components:
 # resources fall back to the dashboard values when left empty.
 mcp:
   enabled: false
+  # /mcp keeps MCP sessions (Mcp-Session-Id) in each pod's memory. With more
+  # than one replica and no sticky sessions, add
+  # `{name: CHESHMHAYASH_MCP_STATELESS, value: "1"}` to `extraEnv`. Browser
+  # origins that may call /mcp go in an `extraEnv` entry named
+  # CHESHMHAYASH_MCP_ALLOWED_ORIGINS (comma-separated).
   replicaCount: 1
   # Container + Service port for the HTTP transport (passed as `--addr :PORT`).
   port: 8080

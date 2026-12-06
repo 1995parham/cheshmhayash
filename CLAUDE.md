@@ -38,7 +38,7 @@ the NATS client port (`:4222`).
 │   ├── metrics/                   # serve's Prometheus metrics (/metrics)
 │   ├── handler/                   # http.ServeMux routes (Go 1.22+ pattern syntax)
 │   ├── auth/                      # OIDC + HMAC-signed cookie sessions + MCP bearer
-│   ├── mcp/                       # JSON-RPC 2.0 MCP server: stdio + Streamable HTTP
+│   ├── mcp/                       # MCP server on the official go-sdk: stdio + Streamable HTTP
 │   └── notify/                    # JS advisory → slack/mattermost/matrix webhooks
 ├── frontend/                      # React 19 + TS 7 + Vite 8 SPA
 │   ├── src/
@@ -98,7 +98,11 @@ MCP server — the `mcp` subcommand. The dashboard does not serve `/mcp`:
 It reuses `settings.toml`; logs always go to stderr because stdout is the
 JSON-RPC channel in stdio mode. In `--http` mode it serves `/mcp`,
 `/healthz`, and the RFC 9728 OAuth metadata, gated by the `auth.mcp_*`
-config.
+config. `/mcp` keeps `Mcp-Session-Id` sessions in memory (30 min idle
+timeout); `--stateless` (`CHESHMHAYASH_MCP_STATELESS`) drops them for
+replicas without sticky sessions. A request with an `Origin` not on
+`--allowed-origin` (`CHESHMHAYASH_MCP_ALLOWED_ORIGINS`) is a 403; no
+`Origin` passes.
 
 Client commands — `sub`, `pub`, `schema` (see README "Protobuf-aware
 pub/sub"). They load settings quietly with `config.AllowNoClusters()` so
@@ -241,6 +245,8 @@ discovery_timeout_ms = 1500
 Env knobs:
 
 - `CHESHMHAYASH_MCP_WRITE=1` — `mcp --write`: register destructive MCP tools
+- `CHESHMHAYASH_MCP_STATELESS=1` — `mcp --stateless`: no MCP sessions on `/mcp`
+- `CHESHMHAYASH_MCP_ALLOWED_ORIGINS=a,b` — `mcp --allowed-origin`: browser origins `/mcp` accepts
 - `CHESHMHAYASH_MCP_SAMPLE=1` — `mcp --allow-sampling`: register `subject_sample`
   (decoded payloads go to the model; schemas from `CHESHMHAYASH_SCHEMAS`)
 - `CHESHMHAYASH_OVERVIEW_PERIOD=10s` — `serve --overview-period`: JSZ cache refresh interval
@@ -299,7 +305,7 @@ whole cluster.
 | `POST`      | `…/streams/{s}/actions/stepdown?confirm=true` | force stream raft re-election |
 | `POST`      | `…/streams/{s}/consumers/{con}/actions/stepdown?confirm=true` | force consumer raft re-election |
 | `GET\|DELETE` | `…/streams/{s}/consumers/{con}` | info / delete (409 when `ops/protect` protects it) |
-| `POST\|GET` | `/mcp` | MCP Streamable HTTP transport (POST = JSON-RPC; GET = SSE keep-alive) |
+| `POST\|GET\|DELETE` | `/mcp` | MCP Streamable HTTP transport (POST = JSON-RPC; GET = server SSE stream; DELETE = end session) |
 | `GET`       | `/.well-known/oauth-protected-resource[/mcp]` | RFC 9728 metadata — points MCP clients at the IdP (when `auth.mcp_oauth` on) |
 | `GET`       | `/api/auth/login` | redirect to OIDC IdP (auth on) |
 | `GET`       | `/api/auth/callback` | OIDC redirect target |
@@ -359,8 +365,16 @@ timeouts and never a WriteTimeout (SSE). SSE handlers flush through
   active connections cannot be charted without extra VARZ/CONNZ
   monitoring requests; the UI documents this and charts JetStream API
   rates instead. No persistence.
-- **MCP** (`internal/mcp/`) — `Server.Serve` is the JSON-RPC core,
-  shared between `RunStdio` and `ServeHTTP`. Tools live in `tools.go`;
+- **MCP** (`internal/mcp/`) — built on `github.com/modelcontextprotocol/go-sdk`,
+  which owns the protocol (version negotiation, ping, cancellation,
+  concurrent calls, sessions). `NewServer` registers each `tool` with the
+  SDK's low-level `Server.AddTool`, so the hand-written JSON Schemas go out
+  unchanged and handlers decode raw arguments (unknown fields refused); a
+  handler error becomes an `isError` result. `destructive` sets
+  `destructiveHint`, every other tool gets `readOnlyHint`. `RunStdio`/`Serve`
+  run one session; `HTTPHandler` is the Streamable HTTP handler behind
+  `originGuard` (the SDK has no Origin allow list), wrapped by
+  `handler.MCPMux` + `auth.MCPMiddleware`. Tools live in `tools.go`;
   destructive ones gate on the `write` flag that `mcp --write` passes to
   `mcp.NewServer`.
 - **Notify** (`internal/notify/`) — subscribes to
@@ -426,6 +440,7 @@ timeouts and never a WriteTimeout (SSE). SSE handlers flush through
   HTTP), `prometheus/client_golang` (`cheshmhayash_ops_*` metrics),
   mattermost's WebSocket client; tests embed `nats-server/v2`
 - `github.com/nats-io/nats.go v1.53.x`
+- `github.com/modelcontextprotocol/go-sdk` v1.9.x for the MCP server
 - `github.com/knadh/koanf/v2` for config (struct defaults → toml → env)
 - React 19, TypeScript 7, Vite 8, CodeMirror 6 (`@uiw/react-codemirror`,
   `@codemirror/lang-json`, `@codemirror/theme-one-dark`)

@@ -97,9 +97,12 @@ consumer, server or account name with a `.`, `*`, `>` or whitespace is a
   `live` / `polling` / `disconnected` indicator next to each view.
 - **MCP server** as its own subcommand (`cheshmhayash mcp`). Speaks the Model
   Context Protocol over both stdio (default) and HTTP Streamable
-  (`--http`, `POST /mcp`) so LLM agents (Claude Desktop, Cursor, etc.) can
-  inspect and operate the cluster as tools. Read-only by default;
-  destructive verbs gate on `CHESHMHAYASH_MCP_WRITE=1`.
+  (`--http`, `/mcp`) so LLM agents (Claude Desktop, Cursor, etc.) can
+  inspect and operate the cluster as tools. Built on the official MCP Go
+  SDK: version negotiation, `Mcp-Session-Id` sessions (or `--stateless`),
+  cancellation, tool annotations, and an `Origin` allow list
+  (`--allowed-origin`). Read-only by default; destructive verbs gate on
+  `CHESHMHAYASH_MCP_WRITE=1`.
 - **Webhook notifications** to Slack / Mattermost / Matrix (via hookshot
   bridge): subscribes to `$JS.EVENT.ADVISORY.>` and surfaces stream /
   consumer create / delete / update / leader-elected / quorum-lost as
@@ -326,6 +329,7 @@ slash commands use their own `bot.slash_token`. The details are in
 | `POST` | `/api/jsm/clusters/{c}/streams/{s}/consumers/{con}/actions/stepdown?confirm=true` | force consumer raft re-election |
 | `POST` | `/mcp` | MCP Streamable HTTP — JSON-RPC 2.0 in body (`cheshmhayash mcp --http` only) |
 | `GET` | `/mcp` | MCP SSE channel (server→client notifications; `mcp --http` only) |
+| `DELETE` | `/mcp` | end the MCP session named by `Mcp-Session-Id` (`mcp --http` only) |
 | `GET` | `/healthz` | liveness probe — always `204`, never looks at NATS |
 | `GET` | `/readyz` | readiness: per cluster, connection status and age of the last overview refresh · `503` only when no cluster is connected |
 | `GET` | `/metrics` | Prometheus metrics: overview refresh duration/failures per cluster, open SSE streams and taps, notify sent/failed/dropped per provider |
@@ -435,7 +439,13 @@ Streamable HTTP transport:
 ./bin/cheshmhayash mcp                # stdio (Claude Desktop, Cursor, …)
 ./bin/cheshmhayash mcp --http         # POST /mcp on server.host:port
 ./bin/cheshmhayash mcp --write        # also register destructive tools
+./bin/cheshmhayash mcp --http --stateless   # no sessions: replicas need no sticky sessions
+./bin/cheshmhayash mcp --http --allowed-origin http://localhost:6274   # let a browser origin call /mcp
 ```
+
+With `--http`, a request whose `Origin` header is not on the
+`--allowed-origin` list (`CHESHMHAYASH_MCP_ALLOWED_ORIGINS`) gets `403`;
+requests without `Origin` (MCP clients, curl) pass.
 
 ### Docker
 

@@ -16,11 +16,17 @@ It is **read-only by default**. Tools that change something, and the tool that r
 
 In stdio mode, standard output is the JSON-RPC channel, so logs always go to standard error.
 
-In HTTP mode, the server serves `POST /mcp` (JSON-RPC), `GET /mcp` (an SSE channel for server notifications), `/healthz`, and the OAuth metadata when it is on. It listens on `server.host:server.port` from the settings, or on `--addr`:
+The server uses the official [MCP Go SDK](https://github.com/modelcontextprotocol/go-sdk). It agrees on the protocol version with each client, runs tool calls in parallel, and stops a tool call when the client cancels it.
+
+In HTTP mode, the server serves `/mcp` (`POST` for JSON-RPC, `GET` for the server's SSE stream, `DELETE` to end a session), `/healthz`, and the OAuth metadata when it is on. It listens on `server.host:server.port` from the settings, or on `--addr`:
 
 ```sh
 cheshmhayash mcp --http --addr :8080
 ```
+
+Each client gets a session, which the `Mcp-Session-Id` header carries. Sessions live in the process memory: a session that has no request for 30 minutes closes, and a restart ends all sessions, after which the client starts a new one. When several replicas run behind a load balancer without sticky sessions, start them with `--stateless`: the server then keeps no sessions and any replica can answer any request.
+
+A browser page sends an `Origin` header. The server refuses (403) every `Origin` that is not in `--allowed-origin`, so a web page cannot reach the server through DNS rebinding. Requests without `Origin`, which is what MCP clients such as Claude Code send, always pass. A request that reaches a loopback address with a `Host` header that is not a loopback name is also refused.
 
 ## Flags
 
@@ -28,6 +34,8 @@ cheshmhayash mcp --http --addr :8080
 | --- | --- | --- |
 | `--http` | | Serve Streamable HTTP instead of stdio. |
 | `--addr` | | The listen address for `--http`. The default comes from the settings. |
+| `--allowed-origin` | `CHESHMHAYASH_MCP_ALLOWED_ORIGINS` | A browser origin (`scheme://host[:port]`) that may call `/mcp`, for example `http://localhost:6274` for the MCP Inspector. Repeat it for more. Without it, every request that has an `Origin` header gets 403. |
+| `--stateless` | `CHESHMHAYASH_MCP_STATELESS=1` | With `--http`, keep no sessions, so replicas need no sticky sessions. |
 | `--write` | `CHESHMHAYASH_MCP_WRITE=1` | Also register the destructive tools: purge, delete, kick, reload, lame duck, step down and stream update. |
 | `--allow-sampling` | `CHESHMHAYASH_MCP_SAMPLE=1` | Register `subject_sample`, which sends decoded message payloads to the model. |
 | `--schemas` | `CHESHMHAYASH_SCHEMAS` | An extra schemas file for `subject_sample`. Repeat it for more. |
