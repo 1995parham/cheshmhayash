@@ -324,7 +324,9 @@ with `bot.enabled: true`. The details are in
 | `POST` | `/api/jsm/clusters/{c}/streams/{s}/consumers/{con}/actions/stepdown?confirm=true` | force consumer raft re-election |
 | `POST` | `/mcp` | MCP Streamable HTTP — JSON-RPC 2.0 in body |
 | `GET` | `/mcp` | MCP SSE channel (server→client notifications) |
-| `GET` | `/healthz` | liveness / readiness probe |
+| `GET` | `/healthz` | liveness probe — always `204`, never looks at NATS |
+| `GET` | `/readyz` | readiness: per cluster, connection status and age of the last overview refresh · `503` only when no cluster is connected |
+| `GET` | `/metrics` | Prometheus metrics: overview refresh duration/failures per cluster, open SSE streams and taps, notify sent/failed/dropped per provider |
 
 ## Configuration
 
@@ -421,7 +423,7 @@ go build -o ./bin/cheshmhayash ./cmd/cheshmhayash
 
 ```sh
 ./bin/cheshmhayash serve --components api,ui   # no webhook notifier
-./bin/cheshmhayash serve --components notify   # notifier only (+ /healthz)
+./bin/cheshmhayash serve --components notify   # notifier only (+ /healthz, /readyz, /metrics)
 ```
 
 The MCP server is the `mcp` subcommand — stdio by default, `--http` for the

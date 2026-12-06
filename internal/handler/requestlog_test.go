@@ -10,7 +10,8 @@ import (
 )
 
 // The request log must stay quiet for probe traffic at the default Info
-// level: /healthz is hit every few seconds by kubelet probes and every
+// level: /healthz and /readyz are hit every few seconds by kubelet probes,
+// /metrics by the scraper, and every
 // line counts against the pod's ephemeral-storage limit.
 func TestRequestLogSkipsHealthzAtInfo(t *testing.T) {
 	var buf bytes.Buffer
@@ -19,9 +20,11 @@ func TestRequestLogSkipsHealthzAtInfo(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
-	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/healthz", nil))
+	for _, path := range []string{"/healthz", "/readyz", "/metrics"} {
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+	}
 	if buf.Len() != 0 {
-		t.Fatalf("healthz was logged at Info: %q", buf.String())
+		t.Fatalf("probe or scrape was logged at Info: %q", buf.String())
 	}
 
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/version", nil))

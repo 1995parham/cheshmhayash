@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/1995parham/cheshmhayash/internal/history"
+	"github.com/1995parham/cheshmhayash/internal/metrics"
 	"github.com/1995parham/cheshmhayash/internal/natsx"
 	"github.com/1995parham/cheshmhayash/internal/ops/protect"
 )
@@ -21,10 +22,11 @@ import (
 const maxStreamConfigBytes = 1 << 20
 
 type jsm struct {
-	mgr   *natsx.Manager
-	cache *natsx.OverviewCache // optional; when nil, /overview hits NATS directly
-	hist  *history.Store       // optional; when nil, /history answers 503
-	log   *slog.Logger
+	mgr     *natsx.Manager
+	cache   *natsx.OverviewCache // optional; when nil, /overview hits NATS directly
+	hist    *history.Store       // optional; when nil, /history answers 503
+	metrics *metrics.Metrics     // optional; nil records nothing
+	log     *slog.Logger
 }
 
 func (j *jsm) register(mux *http.ServeMux) {
@@ -100,7 +102,7 @@ func (j *jsm) overview(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(data)
 		return
 	}
-	out, err := c.JSMOverview()
+	out, err := c.JSMOverview(r.Context())
 	if err != nil {
 		upstreamError(w, j.log, err)
 		return
@@ -165,6 +167,7 @@ func (j *jsm) overviewStream(w http.ResponseWriter, r *http.Request) {
 
 	ch := j.cache.Subscribe(c.Name())
 	defer j.cache.Unsubscribe(c.Name(), ch)
+	defer j.metrics.StreamOpened()()
 
 	ctx := r.Context()
 	// Heartbeat so proxies don't drop an idle connection between refreshes.
@@ -210,7 +213,7 @@ func (j *jsm) listStreams(w http.ResponseWriter, r *http.Request) {
 	if c == nil {
 		return
 	}
-	out, err := c.ListStreams(parseOffset(r))
+	out, err := c.ListStreams(r.Context(), parseOffset(r))
 	if err != nil {
 		upstreamError(w, j.log, err)
 		return
@@ -223,7 +226,7 @@ func (j *jsm) streamInfo(w http.ResponseWriter, r *http.Request) {
 	if c == nil {
 		return
 	}
-	out, err := c.StreamInfo(r.PathValue("stream"))
+	out, err := c.StreamInfo(r.Context(), r.PathValue("stream"))
 	if err != nil {
 		upstreamError(w, j.log, err)
 		return
@@ -275,7 +278,7 @@ func (j *jsm) updateStream(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, apiError{Message: "re-encode config: " + err.Error()})
 		return
 	}
-	out, err := c.UpdateStream(stream, payload)
+	out, err := c.UpdateStream(r.Context(), stream, payload)
 	if err != nil {
 		upstreamError(w, j.log, err)
 		return
@@ -291,7 +294,7 @@ func (j *jsm) purgeStream(w http.ResponseWriter, r *http.Request) {
 	if c == nil {
 		return
 	}
-	out, err := c.PurgeStream(r.PathValue("stream"))
+	out, err := c.PurgeStream(r.Context(), r.PathValue("stream"))
 	if err != nil {
 		upstreamError(w, j.log, err)
 		return
@@ -307,7 +310,7 @@ func (j *jsm) deleteStream(w http.ResponseWriter, r *http.Request) {
 	if c == nil {
 		return
 	}
-	out, err := c.DeleteStream(r.PathValue("stream"))
+	out, err := c.DeleteStream(r.Context(), r.PathValue("stream"))
 	if err != nil {
 		upstreamError(w, j.log, err)
 		return
@@ -320,7 +323,7 @@ func (j *jsm) listConsumers(w http.ResponseWriter, r *http.Request) {
 	if c == nil {
 		return
 	}
-	out, err := c.ListConsumers(r.PathValue("stream"), parseOffset(r))
+	out, err := c.ListConsumers(r.Context(), r.PathValue("stream"), parseOffset(r))
 	if err != nil {
 		upstreamError(w, j.log, err)
 		return
@@ -333,7 +336,7 @@ func (j *jsm) consumerInfo(w http.ResponseWriter, r *http.Request) {
 	if c == nil {
 		return
 	}
-	out, err := c.ConsumerInfo(r.PathValue("stream"), r.PathValue("consumer"))
+	out, err := c.ConsumerInfo(r.Context(), r.PathValue("stream"), r.PathValue("consumer"))
 	if err != nil {
 		upstreamError(w, j.log, err)
 		return
@@ -349,7 +352,7 @@ func (j *jsm) metaStepdown(w http.ResponseWriter, r *http.Request) {
 	if c == nil {
 		return
 	}
-	out, err := c.MetaLeaderStepdown()
+	out, err := c.MetaLeaderStepdown(r.Context())
 	if err != nil {
 		upstreamError(w, j.log, err)
 		return
@@ -365,7 +368,7 @@ func (j *jsm) streamStepdown(w http.ResponseWriter, r *http.Request) {
 	if c == nil {
 		return
 	}
-	out, err := c.StreamLeaderStepdown(r.PathValue("stream"))
+	out, err := c.StreamLeaderStepdown(r.Context(), r.PathValue("stream"))
 	if err != nil {
 		upstreamError(w, j.log, err)
 		return
@@ -381,7 +384,7 @@ func (j *jsm) consumerStepdown(w http.ResponseWriter, r *http.Request) {
 	if c == nil {
 		return
 	}
-	out, err := c.ConsumerLeaderStepdown(r.PathValue("stream"), r.PathValue("consumer"))
+	out, err := c.ConsumerLeaderStepdown(r.Context(), r.PathValue("stream"), r.PathValue("consumer"))
 	if err != nil {
 		upstreamError(w, j.log, err)
 		return
@@ -403,7 +406,7 @@ func (j *jsm) deleteConsumer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stream, consumer := r.PathValue("stream"), r.PathValue("consumer")
-	info, err := c.ConsumerInfo(stream, consumer)
+	info, err := c.ConsumerInfo(r.Context(), stream, consumer)
 	if err != nil {
 		upstreamError(w, j.log, err)
 		return
@@ -427,7 +430,7 @@ func (j *jsm) deleteConsumer(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	out, err := c.DeleteConsumer(stream, consumer)
+	out, err := c.DeleteConsumer(r.Context(), stream, consumer)
 	if err != nil {
 		upstreamError(w, j.log, err)
 		return

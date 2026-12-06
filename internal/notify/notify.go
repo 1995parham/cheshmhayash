@@ -12,11 +12,16 @@
 // `$SYS.ACCOUNT.*.JETSTREAM.EVENT.ADVISORY.>` subjects, the failure is
 // logged and the manager keeps running. Operators can grant the relevant
 // permissions later without changing config.
+//
+// Each provider has one worker that sends from a bounded queue. The NATS
+// callback only queues, so a slow webhook never holds up NATS or the
+// other providers; when a queue is full the notification is dropped,
+// counted in cheshmhayash_notify_dropped_total and logged at most once
+// per dropLogInterval.
 package notify
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -25,8 +30,13 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/1995parham/cheshmhayash/internal/metrics"
 	"github.com/1995parham/cheshmhayash/internal/natsx"
 )
+
+// closeTimeout bounds how long Close waits for the queued and in-flight
+// sends before it cancels them.
+const closeTimeout = 5 * time.Second
 
 // ProviderConfig is the shape of a single [[notify]] entry.
 type ProviderConfig struct {
@@ -37,42 +47,62 @@ type ProviderConfig struct {
 	Username string `koanf:"username,omitempty"`
 }
 
-// Manager owns the configured providers and the live subscriptions.
+// Manager owns the configured providers, their workers and the live
+// subscriptions.
 type Manager struct {
-	log       *slog.Logger
-	providers []Provider
-	httpc     *http.Client
+	log     *slog.Logger
+	workers []*worker
 
-	mu   sync.Mutex
-	subs []*nats.Subscription
+	// cancel ends the workers' context; wg joins the workers.
+	cancel       context.CancelFunc
+	wg           sync.WaitGroup
+	closeTimeout time.Duration
+
+	mu     sync.Mutex
+	subs   []*nats.Subscription
+	closed bool
 }
 
-// New builds a Manager from the configured provider entries. Returns an
-// empty (no-op) manager when cfgs is nil so callers don't need to gate
+// New builds a Manager from the configured provider entries and starts
+// one worker per provider. The sends run under a context derived from
+// ctx that keeps its values but not its cancellation: when the server's
+// context ends, Close still gives the queued and in-flight sends up to
+// closeTimeout before it cancels them. m may be nil. Returns
+// an empty (no-op) manager when cfgs is nil so callers don't need to gate
 // every Subscribe call.
-func New(log *slog.Logger, cfgs []ProviderConfig) (*Manager, error) {
-	m := &Manager{
-		log:   log,
-		httpc: &http.Client{Timeout: 10 * time.Second},
-	}
+func New(ctx context.Context, log *slog.Logger, cfgs []ProviderConfig, m *metrics.Metrics) (*Manager, error) {
+	httpc := &http.Client{Timeout: sendTimeout}
+	providers := make([]Provider, 0, len(cfgs))
 	for i, c := range cfgs {
 		if c.URL == "" {
 			return nil, fmt.Errorf("notify[%d]: url is required", i)
 		}
 		switch c.Provider {
 		case "slack", "mattermost", "matrix":
-			m.providers = append(m.providers, newWebhook(c, m.httpc))
+			providers = append(providers, newWebhook(c, httpc))
 		case "":
 			return nil, fmt.Errorf("notify[%d]: provider is required (slack|mattermost|matrix)", i)
 		default:
 			return nil, fmt.Errorf("notify[%d]: unknown provider %q", i, c.Provider)
 		}
 	}
-	return m, nil
+	return newManager(ctx, log, providers, queueSize, m), nil
+}
+
+// newManager starts a worker with a queue of size for each provider.
+func newManager(ctx context.Context, log *slog.Logger, providers []Provider, size int, m *metrics.Metrics) *Manager {
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	mgr := &Manager{log: log, cancel: cancel, closeTimeout: closeTimeout}
+	for _, p := range providers {
+		w := newWorker(p, size, log, m)
+		mgr.workers = append(mgr.workers, w)
+		mgr.wg.Go(func() { w.run(ctx) })
+	}
+	return mgr
 }
 
 // Enabled reports whether any providers were configured.
-func (m *Manager) Enabled() bool { return len(m.providers) > 0 }
+func (m *Manager) Enabled() bool { return len(m.workers) > 0 }
 
 // Subscribe wires advisory subscriptions for a single cluster. Idempotent
 // per call but the manager won't deduplicate; call once per cluster after
@@ -100,14 +130,49 @@ func (m *Manager) Subscribe(cluster *natsx.Cluster) error {
 	return nil
 }
 
-// Close drains every active subscription. Safe to call multiple times.
+// Close removes every subscription, then waits up to closeTimeout for the
+// workers to send what is queued and in flight; after that it cancels the
+// sends that are left and waits for the workers to exit. Safe to call
+// multiple times.
 func (m *Manager) Close() {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
+	m.closed = true
 	for _, s := range m.subs {
 		_ = s.Unsubscribe()
 	}
 	m.subs = nil
+	for _, w := range m.workers {
+		close(w.queue)
+	}
+	m.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() { m.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(m.closeTimeout):
+		m.log.Warn("notify: sends still running at shutdown, cancelling them", "timeout", m.closeTimeout)
+		m.cancel()
+		<-done
+	}
+	m.cancel()
+}
+
+// enqueue offers n to every provider's queue. It never blocks: NATS calls
+// it on the connection's dispatch goroutine.
+func (m *Manager) enqueue(n Notification) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return
+	}
+	for _, w := range m.workers {
+		w.offer(n)
+	}
 }
 
 // advisorySubjects covers the broad set NATS publishes. We subscribe to
@@ -128,27 +193,12 @@ func (m *Manager) handlerFor(cluster *natsx.Cluster, _ string) nats.MsgHandler {
 			// — drop silently to keep noise down.
 			return
 		}
-		notification := Notification{
+		m.enqueue(Notification{
 			Cluster: clusterName,
 			Title:   ev.Title,
 			Body:    ev.Body,
 			Subject: msg.Subject,
-		}
-		// Fan out concurrently — one slow webhook can't block the others
-		// and we don't want to apply back-pressure to NATS.
-		for _, p := range m.providers {
-			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				defer cancel()
-				if err := p.Send(ctx, notification); err != nil && !errors.Is(err, context.Canceled) {
-					m.log.Warn("notify send failed",
-						"cluster", clusterName,
-						"provider", p.Name(),
-						"err", err,
-					)
-				}
-			}()
-		}
+		})
 	}
 }
 

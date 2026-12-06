@@ -47,7 +47,7 @@ func (a *admin) ping(w http.ResponseWriter, r *http.Request) {
 	if c == nil {
 		return
 	}
-	out, err := c.Ping()
+	out, err := c.Ping(r.Context())
 	if err != nil {
 		upstreamError(w, a.log, err)
 		return
@@ -65,7 +65,7 @@ func (a *admin) pingEndpoint(w http.ResponseWriter, r *http.Request) {
 		unknownEndpoint(w, ep, natsx.ServerEndpoints)
 		return
 	}
-	out, err := c.PingEndpoint(ep)
+	out, err := c.PingEndpoint(r.Context(), ep)
 	if err != nil {
 		upstreamError(w, a.log, err)
 		return
@@ -83,7 +83,7 @@ func (a *admin) serverEndpoint(w http.ResponseWriter, r *http.Request) {
 		unknownEndpoint(w, ep, natsx.ServerEndpoints)
 		return
 	}
-	out, err := c.ServerEndpoint(r.PathValue("id"), ep)
+	out, err := c.ServerEndpoint(r.Context(), r.PathValue("id"), ep)
 	if err != nil {
 		upstreamError(w, a.log, err)
 		return
@@ -101,7 +101,7 @@ func (a *admin) accountEndpoint(w http.ResponseWriter, r *http.Request) {
 		unknownEndpoint(w, ep, natsx.AccountEndpoints)
 		return
 	}
-	out, err := c.AccountEndpoint(r.PathValue("account"), ep)
+	out, err := c.AccountEndpoint(r.Context(), r.PathValue("account"), ep)
 	if err != nil {
 		upstreamError(w, a.log, err)
 		return
@@ -114,7 +114,7 @@ func (a *admin) reload(w http.ResponseWriter, r *http.Request) {
 	if c == nil {
 		return
 	}
-	out, err := c.Reload(r.PathValue("id"))
+	out, err := c.Reload(r.Context(), r.PathValue("id"))
 	if err != nil {
 		upstreamError(w, a.log, err)
 		return
@@ -127,7 +127,7 @@ func (a *admin) lameDuck(w http.ResponseWriter, r *http.Request) {
 	if c == nil {
 		return
 	}
-	out, err := c.LameDuck(r.PathValue("id"))
+	out, err := c.LameDuck(r.Context(), r.PathValue("id"))
 	if err != nil {
 		upstreamError(w, a.log, err)
 		return
@@ -153,7 +153,7 @@ func (a *admin) kick(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, apiError{Message: "cid is required"})
 		return
 	}
-	out, err := c.Kick(r.PathValue("id"), body.CID)
+	out, err := c.Kick(r.Context(), r.PathValue("id"), body.CID)
 	if err != nil {
 		upstreamError(w, a.log, err)
 		return

@@ -5,6 +5,8 @@ description: The routes of the cheshmhayash HTTP API, which passes NATS monitori
 
 The dashboard is a client of this API, and you can call it from scripts too. Replies from NATS pass through as they are, so the JSON is the same as from the server's HTTP monitoring port.
 
+`/healthz`, `/readyz` and `/metrics` are outside `/api/` and need no login, so probes and scrapers work with authentication on. An HTTP request that the client drops also ends its NATS request.
+
 Destructive calls need `?confirm=true`. Without it the server answers `428 Precondition Required`. With [authentication](/cheshmhayash/guides/auth/) on, every `POST`, `PUT`, `PATCH` and `DELETE` under `/api/` needs the admin role.
 
 ## Errors
@@ -30,7 +32,9 @@ The MCP server (`cheshmhayash mcp --http`) authenticates with bearer tokens, not
 
 | Method | Path | Notes |
 | --- | --- | --- |
-| `GET` | `/healthz` | Liveness and readiness. |
+| `GET` | `/healthz` | Liveness. Always `204`; it does not look at NATS. |
+| `GET` | `/readyz` | Readiness. Per cluster: whether its NATS connection is up, and the age and error of its last overview refresh. `503` only when no cluster is connected. |
+| `GET` | `/metrics` | Prometheus metrics. See [Monitoring](/cheshmhayash/guides/deploy/#monitoring). |
 | `GET` | `/api/version` | The build version. |
 | `GET` | `/api/admin/clusters` | The configured cluster names. |
 | `GET` | `/api/admin/clusters/{c}/servers` | `$SYS.REQ.SERVER.PING` discovery. |

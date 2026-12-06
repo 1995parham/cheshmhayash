@@ -1,6 +1,7 @@
 package natsx
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -99,14 +100,16 @@ func (c *Cluster) DialTap(user, password string) (*nats.Conn, error) {
 // LoginAccount names the account the cluster's own login is in, asked once
 // with $SYS.REQ.USER.INFO and then remembered. It is "" when the server
 // does not answer, and is asked again next time.
-func (c *Cluster) LoginAccount() string {
+func (c *Cluster) LoginAccount(ctx context.Context) string {
 	c.tap.mu.Lock()
 	known := c.tap.account
 	c.tap.mu.Unlock()
 	if known != "" {
 		return known
 	}
-	msg, err := c.nc.Request("$SYS.REQ.USER.INFO", nil, accountInfoTimeout)
+	ctx, cancel := context.WithTimeout(ctx, accountInfoTimeout)
+	defer cancel()
+	msg, err := c.nc.RequestWithContext(ctx, "$SYS.REQ.USER.INFO", nil)
 	if err != nil {
 		return ""
 	}

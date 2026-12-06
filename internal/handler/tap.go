@@ -16,6 +16,7 @@ import (
 
 	"github.com/1995parham/cheshmhayash/internal/auth"
 	"github.com/1995parham/cheshmhayash/internal/codec"
+	"github.com/1995parham/cheshmhayash/internal/metrics"
 	"github.com/1995parham/cheshmhayash/internal/natsx"
 	"github.com/1995parham/cheshmhayash/internal/schema"
 )
@@ -87,10 +88,11 @@ const (
 )
 
 type tapHandler struct {
-	mgr  *natsx.Manager
-	cfg  *Tap
-	log  *slog.Logger
-	open atomic.Int64
+	mgr     *natsx.Manager
+	cfg     *Tap
+	log     *slog.Logger
+	metrics *metrics.Metrics
+	open    atomic.Int64
 }
 
 func (t *tapHandler) register(mux *http.ServeMux) {
@@ -119,14 +121,14 @@ type tapClusterLogin struct {
 }
 
 func (t *tapHandler) config(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	names := t.mgr.Names()
-	slices.Sort(names)
 	clusters := make([]tapClusterLogin, len(names))
 	var wg sync.WaitGroup
 	for i, name := range names {
 		c := t.mgr.Get(name)
 		clusters[i] = tapClusterLogin{Name: name, Accounts: c.TapAccounts()}
-		wg.Go(func() { clusters[i].LoginAccount = c.LoginAccount() })
+		wg.Go(func() { clusters[i].LoginAccount = c.LoginAccount(ctx) })
 	}
 	wg.Wait()
 	writeJSON(w, http.StatusOK, tapConfigBody{
@@ -216,6 +218,7 @@ func (t *tapHandler) stream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer t.open.Add(-1)
+	defer t.metrics.TapOpened()()
 
 	conn, err := t.conn(c, login, account)
 	if err != nil {
