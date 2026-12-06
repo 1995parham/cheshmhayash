@@ -22,8 +22,8 @@ export class ApiError extends Error {
     const msg =
       body && typeof body === "object" && "message" in body && typeof body.message === "string"
         ? body.message
-        : typeof body === "string"
-          ? body
+        : typeof body === "string" && body.trim()
+          ? body.trim()
           : `HTTP ${status}`;
     super(msg);
     this.status = status;

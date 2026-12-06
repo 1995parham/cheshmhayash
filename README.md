@@ -496,6 +496,7 @@ go test -race ./...
 cd frontend
 npm run ci          # biome lint + format check
 npm run typecheck
+npm test            # vitest unit tests (src/**/*.test.ts)
 npm run build
 ```
 

@@ -402,8 +402,8 @@ Destructive verbs require `?confirm=true`; without it the server returns
   reports gofmt/goimports formatting and runs `go vet`; config in
   `.golangci.yml` enables ~all linters minus documented dogma), `go test
   ./...`, and in `frontend/`: `npm run ci` (Biome lint + format),
-  `npm run typecheck` (`tsc -b`), `npx vite build`. Zero warnings, zero
-  issues — the CI workflow runs the same set. `golangci-lint fmt` and
+  `npm run typecheck` (`tsc -b`), `npm test` (Vitest), `npx vite build`.
+  Zero warnings, zero issues — the CI workflow runs the same set. `golangci-lint fmt` and
   `npm run lint:fix` auto-fix formatting on each side.
 - Backend handlers pass NATS replies through as `json.RawMessage` —
   don't unmarshal + re-marshal, it loses field ordering and number
