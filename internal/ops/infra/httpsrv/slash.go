@@ -31,18 +31,18 @@ func (s *Server) handleSlash(c *echo.Context) error {
 	form := c.Request().PostForm
 
 	// Constant-time token check — both Mattermost and Slack send this in
-	// the form body.
+	// the form body. It is slash_token, or signing_key when that is unset.
 	token := form.Get("token")
-	if subtle.ConstantTimeCompare([]byte(token), []byte(s.signingKey)) != 1 {
+	if subtle.ConstantTimeCompare([]byte(token), []byte(s.slashToken)) != 1 {
 		return c.JSON(http.StatusUnauthorized, errorResponse("invalid token"))
 	}
 
 	argv := strings.Fields(strings.TrimSpace(form.Get("text")))
 	reply := chatops.Dispatch(c.Request().Context(), chatops.Deps{
-		Store:      s.store,
-		Audit:      s.audit,
-		BaseURL:    s.baseURL,
-		SigningKey: s.signingKey,
+		Store:   s.store,
+		Audit:   s.audit,
+		BaseURL: s.baseURL,
+		Signer:  s.signer,
 	}, slashTrigger, argv)
 
 	return c.JSON(http.StatusOK, slashResponse{

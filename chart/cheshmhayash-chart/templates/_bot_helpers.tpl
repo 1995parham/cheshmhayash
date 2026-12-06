@@ -64,6 +64,23 @@ true
 {{- end }}
 
 {{/*
+True when the chart should create its own slash-token Secret.
+*/}}
+{{- define "cheshmhayash-chart.bot.hasManagedSlashToken" -}}
+{{- if and .Values.bot.slashToken (not .Values.bot.existingSlashTokenSecret.name) -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+Slash-token Secret name (chart-managed) — only meaningful when
+hasManagedSlashToken is true.
+*/}}
+{{- define "cheshmhayash-chart.bot.slashTokenSecretName" -}}
+{{- printf "%s-slash-token" (include "cheshmhayash-chart.bot.fullname" .) -}}
+{{- end }}
+
+{{/*
 True when the chart should create its own Mattermost-token Secret.
 */}}
 {{- define "cheshmhayash-chart.bot.hasManagedMattermostToken" -}}
@@ -143,6 +160,9 @@ bot:
   audit_log: {{ .Values.bot.auditLogPath | quote }}
 {{- with .Values.bot.timezone }}
   timezone: {{ . | quote }}
+{{- end }}
+{{- if .Values.bot.approvalTTL }}
+  approval_ttl: {{ .Values.bot.approvalTTL | quote }}
 {{- end }}
   http:
     listen: ":{{ .Values.bot.service.port }}"

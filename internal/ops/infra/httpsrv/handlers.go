@@ -6,22 +6,31 @@ import (
 	"github.com/labstack/echo/v5"
 	"gopkg.in/yaml.v3"
 
-	"github.com/1995parham/cheshmhayash/internal/ops/infra/store"
+	"github.com/1995parham/cheshmhayash/internal/ops/approval"
 )
 
 func (s *Server) health(c *echo.Context) error {
 	return c.JSON(http.StatusOK, map[string]string{"status": "ok"})
 }
 
+// getManifest serves a stored manifest as YAML. It needs a viewer token
+// (the link in the schedule's chat message) or an approval token for the
+// same manifest; both are bound to the manifest's content and expire. An
+// applied manifest stays viewable.
 func (s *Server) getManifest(c *echo.Context) error {
+	ctx := c.Request().Context()
 	id := c.Param("id")
-	if !store.ValidID(id) {
-		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid manifest id"})
+	token := c.QueryParam("token")
+
+	m, r := s.loadSigned(ctx, id, token, approval.View)
+	if r != nil && r.status == http.StatusUnauthorized {
+		if am, ar := s.loadSigned(ctx, id, token, approval.Approve); ar == nil {
+			m, r = am, nil
+		}
 	}
 
-	m, err := s.store.Get(c.Request().Context(), id)
-	if err != nil {
-		return c.JSON(http.StatusNotFound, map[string]string{"error": "manifest not found", "id": id})
+	if r != nil {
+		return s.refuse(c, "manifest.view", id, r)
 	}
 
 	body, err := yaml.Marshal(m)

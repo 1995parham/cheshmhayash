@@ -22,6 +22,36 @@ func TestLoadAbsentFileUsesDefaults(t *testing.T) {
 	if cfg.Defaults.Format != "tsv" {
 		t.Errorf("Format=%q want tsv", cfg.Defaults.Format)
 	}
+
+	if cfg.Bot.ApprovalTTL != 24*time.Hour {
+		t.Errorf("ApprovalTTL=%v want 24h", cfg.Bot.ApprovalTTL)
+	}
+
+	if cfg.Bot.SlashToken != "" {
+		t.Errorf("SlashToken=%q want empty", cfg.Bot.SlashToken)
+	}
+}
+
+func TestLoadSlashTokenAndApprovalTTL(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("bot:\n  signing_key: secret\n  approval_ttl: 2h\n"), 0o600); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	t.Setenv("CHESHMHAYASH_OPS_BOT__SLASH_TOKEN", "slash-secret")
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	if cfg.Bot.ApprovalTTL != 2*time.Hour {
+		t.Errorf("ApprovalTTL=%v want 2h", cfg.Bot.ApprovalTTL)
+	}
+
+	if cfg.Bot.SlashToken != "slash-secret" {
+		t.Errorf("SlashToken=%q want slash-secret from env", cfg.Bot.SlashToken)
+	}
 }
 
 func TestLoadFileAndBotConfig(t *testing.T) {

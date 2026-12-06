@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/1995parham/cheshmhayash/internal/ops/approval"
 	"github.com/1995parham/cheshmhayash/internal/ops/infra/config"
 	"github.com/1995parham/cheshmhayash/internal/ops/manifest"
 	"github.com/1995parham/cheshmhayash/internal/ops/scanner"
@@ -38,6 +39,28 @@ func TestValidateBotConfigRejectsUnknownKind(t *testing.T) {
 	b := validBot("bogus")
 	if err := validateBotConfig(&b); err == nil {
 		t.Error("unknown schedule kind accepted")
+	}
+}
+
+func TestBuildMessageLinks(t *testing.T) {
+	s := config.Schedule{Name: "daily"}
+	m := &manifest.Manifest{Entries: []manifest.Entry{{Stream: "s", Consumer: "x"}}}
+
+	msg := buildMessage(s, m, "daily-1", approval.Links{
+		Approve: "https://bot.example.com/approve/daily-1?token=a",
+		View:    "https://bot.example.com/manifest/daily-1?token=v",
+	})
+	if !strings.Contains(msg.Body, "https://bot.example.com/approve/daily-1?token=a") {
+		t.Errorf("body missing approve link:\n%s", msg.Body)
+	}
+
+	if msg.Link != "https://bot.example.com/manifest/daily-1?token=v" {
+		t.Errorf("Link=%q want the signed viewer URL", msg.Link)
+	}
+
+	bare := buildMessage(s, m, "daily-1", approval.Links{})
+	if strings.Contains(bare.Body, "Approve") || bare.Link != "" {
+		t.Errorf("without signed links the message must carry none: body=%q link=%q", bare.Body, bare.Link)
 	}
 }
 

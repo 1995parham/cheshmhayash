@@ -239,7 +239,9 @@ bot:
     listen: ":8080"
     base_url: https://cheshmhayash.example.com   # public URL used in chat links
 
-  signing_key: change-me-to-32-random-bytes
+  signing_key: change-me-to-32-random-bytes    # HMAC key of the signed URLs
+  slash_token: change-me-to-another-secret     # token of the slash command
+  approval_ttl: 24h                            # how long a signed URL is valid
 
   # Optional: route a subset of each manifest to the team that owns those
   # streams. Owner sinks get visibility only — the approve URL always goes
@@ -261,25 +263,21 @@ bot:
     trigger: "!cheshmhayash"
 ```
 
-`signing_key` does two jobs:
+Two secrets protect the listener:
 
-- **Slash-command verification token.** Configure the same string in your
-  Mattermost or Slack slash-command integration; the bot compares it
-  with `crypto/subtle.ConstantTimeCompare`.
-- **HMAC-SHA256 key for approval URLs.** Every approval link in chat is
-  bound to its manifest ID, so a leaked URL can only approve the one
-  manifest it was issued for.
+- **`signing_key`: the HMAC-SHA256 key of the signed URLs.** Each approve link (`/approve/{id}?token=…`) and each manifest link (`/manifest/{id}?token=…`) in chat carries a token bound to its purpose, the manifest ID, the SHA-256 of the manifest content and an expiry (`approval_ttl`, default `24h`). The bot refuses a token that has expired, that was signed for another manifest or purpose, or whose manifest changed after it was signed. An approve link works once: after an apply, the same link answers `410 Gone`. If an apply fails before it deletes anything (for example NATS is unreachable), the link stays usable so you can retry. Without `signing_key`, `/approve` and `/manifest` are off. Approve links made before this token format existed no longer work; run the scan again.
+- **`slash_token`: the slash-command verification token.** Configure the same string in your Mattermost or Slack slash-command integration; the bot compares it with `crypto/subtle.ConstantTimeCompare`. Keep it different from `signing_key`, so the chat platform never holds the HMAC key. When `slash_token` is empty, `/slash` accepts `signing_key` and the bot logs a `WARN` at start; set `slash_token` to stop that.
 
 ### Endpoints
 
 | Method | Path | Purpose |
 | ------ | ---- | ------- |
 | `GET`  | `/healthz` | JSON `{"status":"ok"}` for load-balancer probes. |
-| `GET`  | `/metrics` | Prometheus metrics: scan duration & candidate counts, apply outcomes, approval latency, build info. |
-| `GET`  | `/manifest/{id}` | Returns the stored manifest as `application/yaml`. |
-| `POST` | `/slash` | Slash-command handler (see [chat commands](#chat-commands)). Token-protected. |
-| `GET`  | `/approve/{id}?token=...` | Renders a plain-text preview of what would be deleted. |
-| `POST` | `/approve/{id}?token=...` | Re-verifies + applies. Returns JSON summary. |
+| `GET`  | `/metrics` | Prometheus metrics: scan duration & candidate counts, apply outcomes, approval latency, build info. No authentication: it holds counts and durations, no manifest content. Restrict it with a NetworkPolicy if needed. |
+| `GET`  | `/manifest/{id}?token=...` | Returns the stored manifest as `application/yaml`. Needs the manifest link's token or the approve link's token. |
+| `POST` | `/slash` | Slash-command handler (see [chat commands](#chat-commands)). Needs `slash_token`. |
+| `GET`  | `/approve/{id}?token=...` | Renders a plain-text preview of what would be deleted. `410 Gone` once applied. |
+| `POST` | `/approve/{id}?token=...` | Re-verifies + applies, once. Returns JSON summary; `410 Gone` on a second use. |
 
 ### Chat commands
 
@@ -306,7 +304,7 @@ Pick based on whether your chat server can reach the bot.
 
 **Push (slash command).** Chat POSTs `/slash` on the bot; needs an ingress
 the chat server can reach. Configure `/cheshmhayash` in Mattermost or Slack to
-POST to `https://<your-host>/slash` with `signing_key` as the token:
+POST to `https://<your-host>/slash` with `slash_token` as the token:
 
 ```
 /cheshmhayash list
@@ -341,10 +339,10 @@ exclusive lock.
 
 ### Kubernetes
 
-The cheshmhayash Helm chart runs the bot when `bot.enabled: true`: a single-replica Deployment (`args: [bot, serve, --ops-config, /etc/cheshmhayash/config.yaml]`) with the rendered config, a Secret of NATS contexts (`bot.natsContexts`), the signing key, a state PVC for the manifest store and audit log, a Service, and optionally a ServiceMonitor, Ingress/HTTPProxy and NetworkPolicy. Every value lives under `bot:` in `chart/cheshmhayash-chart/values.yaml`.
+The cheshmhayash Helm chart runs the bot when `bot.enabled: true`: a single-replica Deployment (`args: [bot, serve, --ops-config, /etc/cheshmhayash/config.yaml]`) with the rendered config, a Secret of NATS contexts (`bot.natsContexts`), the signing key and the slash token (`bot.signingKey`, `bot.slashToken`, or existing Secrets), a state PVC for the manifest store and audit log, a Service, and optionally a ServiceMonitor, Ingress/HTTPProxy and NetworkPolicy. Every value lives under `bot:` in `chart/cheshmhayash-chart/values.yaml`.
 
 The NATS contexts Secret holds the same `*.json` files the official `nats context` CLI writes, one per cluster, with the credentials inline. The bot does not run as a NATS account by itself; it borrows whatever the operator already trusts. Do not scale it beyond one replica: the schedules, the store and the audit log assume a single writer.
 
 ## Code layout
 
-The commands live in `internal/cmd/{consumer,peer,stream,bot}` and the rest in `internal/ops/`: `scanner` (classification, renames, peers, stream report), `cleanup` (re-verify and delete: the only deletion path), `protect` (the veto for consumers owned by NACK, Terraform or GitOps), `manifest`, `chatops`, `owners`, `audit`, and `infra/` (config, NATS contexts, the bot's HTTP listener, the Mattermost listener, notify sinks, scheduler, store, metrics).
+The commands live in `internal/cmd/{consumer,peer,stream,bot}` and the rest in `internal/ops/`: `scanner` (classification, renames, peers, stream report), `cleanup` (re-verify and delete: the only deletion path), `protect` (the veto for consumers owned by NACK, Terraform or GitOps), `manifest`, `approval` (the signed-URL tokens), `chatops`, `owners`, `audit`, and `infra/` (config, NATS contexts, the bot's HTTP listener, the Mattermost listener, notify sinks, scheduler, store, metrics).

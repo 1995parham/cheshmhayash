@@ -1,10 +1,8 @@
 package httpsrv
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
-	"crypto/subtle"
-	"encoding/base64"
+	"context"
+	"errors"
 	"fmt"
 	"html"
 	"net/http"
@@ -13,54 +11,87 @@ import (
 
 	"github.com/labstack/echo/v5"
 
+	"github.com/1995parham/cheshmhayash/internal/ops/approval"
 	"github.com/1995parham/cheshmhayash/internal/ops/audit"
 	"github.com/1995parham/cheshmhayash/internal/ops/infra/store"
+	"github.com/1995parham/cheshmhayash/internal/ops/manifest"
 )
 
-// SignApprovalToken returns the HMAC-SHA256 token (URL-safe base64) that
-// proves the holder is authorised to apply the named manifest. Exported
-// so the bot can build approve URLs before sending them to chat.
-func SignApprovalToken(key, manifestID string) string {
-	mac := hmac.New(sha256.New, []byte(key))
-	mac.Write([]byte(manifestID))
-
-	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+// refusal is an HTTP status and message for a request that loadSigned
+// refused.
+type refusal struct {
+	status int
+	msg    string
 }
 
-// signApproval is the unexported alias used by handlers in this package.
-func signApproval(key, manifestID string) string {
-	return SignApprovalToken(key, manifestID)
+// loadSigned validates the manifest ID, reads the manifest and checks the
+// token for purpose against its current content. The manifest is read
+// first because the token is bound to its digest.
+func (s *Server) loadSigned(ctx context.Context, id, token string, p approval.Purpose) (*manifest.Manifest, *refusal) {
+	if !store.ValidID(id) {
+		return nil, &refusal{http.StatusBadRequest, "invalid manifest id"}
+	}
+
+	m, err := s.store.Get(ctx, id)
+	if err != nil {
+		return nil, &refusal{http.StatusNotFound, "manifest not found"}
+	}
+
+	if err := s.signer.Verify(p, id, m, token); err != nil {
+		if errors.Is(err, approval.ErrExpired) || errors.Is(err, approval.ErrInvalid) {
+			return nil, &refusal{http.StatusUnauthorized, err.Error()}
+		}
+
+		return nil, &refusal{http.StatusInternalServerError, err.Error()}
+	}
+
+	return m, nil
 }
 
-func (s *Server) checkApprovalToken(id, presented string) bool {
-	want := signApproval(s.signingKey, id)
+// checkApplied answers 410 Gone for a manifest that an approval URL has
+// already applied.
+func (s *Server) checkApplied(ctx context.Context, id string) *refusal {
+	applied, err := s.store.Applied(ctx, id)
+	if err != nil {
+		return &refusal{http.StatusInternalServerError, err.Error()}
+	}
 
-	return subtle.ConstantTimeCompare([]byte(presented), []byte(want)) == 1
+	if applied {
+		return &refusal{http.StatusGone, store.ErrApplied.Error()}
+	}
+
+	return nil
+}
+
+func (s *Server) refuse(c *echo.Context, kind, id string, r *refusal) error {
+	ev := audit.Event{Kind: kind, Source: c.RealIP(), Error: r.msg}
+	// Only a valid ID goes into the audit log, like into a response.
+	if r.status != http.StatusBadRequest {
+		ev.Manifest = id
+	}
+
+	_ = s.audit.Log(ev)
+
+	return c.JSON(r.status, map[string]string{"error": r.msg})
 }
 
 func (s *Server) previewApproval(c *echo.Context) error {
+	const kind = "approve.preview"
+
+	ctx := c.Request().Context()
 	id := c.Param("id")
-	if !store.ValidID(id) {
-		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid manifest id"})
+
+	m, r := s.loadSigned(ctx, id, c.QueryParam("token"), approval.Approve)
+	if r == nil {
+		r = s.checkApplied(ctx, id)
 	}
 
-	token := c.QueryParam("token")
-	if !s.checkApprovalToken(id, token) {
-		_ = s.audit.Log(audit.Event{
-			Kind: "approve.preview", Manifest: id, Source: c.RealIP(),
-			Error: "invalid token",
-		})
-
-		return c.JSON(http.StatusUnauthorized, map[string]string{"error": "invalid token"})
-	}
-
-	m, err := s.store.Get(c.Request().Context(), id)
-	if err != nil {
-		return c.JSON(http.StatusNotFound, map[string]string{"error": "manifest not found", "id": id})
+	if r != nil {
+		return s.refuse(c, kind, id, r)
 	}
 
 	_ = s.audit.Log(audit.Event{
-		Kind: "approve.preview", Manifest: id, Source: c.RealIP(),
+		Kind: kind, Manifest: id, Source: c.RealIP(),
 		Entries: len(m.Entries),
 	})
 
@@ -81,47 +112,55 @@ func (s *Server) previewApproval(c *echo.Context) error {
 		fmt.Fprintf(&body, "  %s/%s (pending=%d)\n", e.Stream, e.Consumer, e.NumPending)
 	}
 
-	body.WriteString("\nPOST the same URL to confirm. Re-verification runs at apply time;\n")
-	body.WriteString("any consumer that's become active since the manifest was generated\n")
-	body.WriteString("will be preserved automatically.\n")
+	body.WriteString("\nPOST the same URL to confirm. The URL works once. Re-verification\n")
+	body.WriteString("runs at apply time; any consumer that's become active since the\n")
+	body.WriteString("manifest was generated will be preserved automatically.\n")
 
 	c.Response().Header().Set(echo.HeaderContentType, "text/plain; charset=utf-8")
 	c.Response().WriteHeader(http.StatusOK)
-	_, err = c.Response().Write([]byte(body.String()))
+	_, err := c.Response().Write([]byte(body.String()))
 
 	return err
 }
 
 func (s *Server) doApproval(c *echo.Context) error {
+	const kind = "approve.apply"
+
+	ctx := c.Request().Context()
 	id := c.Param("id")
-	if !store.ValidID(id) {
-		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid manifest id"})
+
+	m, r := s.loadSigned(ctx, id, c.QueryParam("token"), approval.Approve)
+	if r != nil {
+		return s.refuse(c, kind, id, r)
 	}
 
-	token := c.QueryParam("token")
-	if !s.checkApprovalToken(id, token) {
-		_ = s.audit.Log(audit.Event{
-			Kind: "approve.apply", Manifest: id, Source: c.RealIP(),
-			Error: "invalid token",
-		})
+	// Claim the manifest before applying it, so two clicks on one URL
+	// apply it at most once.
+	if err := s.store.MarkApplied(ctx, id); err != nil {
+		if errors.Is(err, store.ErrApplied) {
+			return s.refuse(c, kind, id, &refusal{http.StatusGone, err.Error()})
+		}
 
-		return c.JSON(http.StatusUnauthorized, map[string]string{"error": "invalid token"})
+		return s.refuse(c, kind, id, &refusal{http.StatusInternalServerError, err.Error()})
 	}
 
-	m, err := s.store.Get(c.Request().Context(), id)
-	if err != nil {
-		return c.JSON(http.StatusNotFound, map[string]string{"error": "manifest not found", "id": id})
-	}
-
-	result, err := applyManifest(c.Request().Context(), m, s.connect, s.protect)
+	result, err := applyManifest(ctx, m, s.connect, s.protect)
 
 	// Record outcomes and how long the manifest waited for approval. Done for
 	// both the success and error paths — partial applies still delete things.
 	s.metrics.ObserveApply(result.Deleted, result.Preserved, result.Gone, result.Skipped, result.Failed, time.Since(m.GeneratedAt))
 
 	if err != nil {
+		// An apply that deleted nothing (e.g. NATS was unreachable) gives
+		// the URL back, so the person can retry it.
+		if result.Deleted == 0 {
+			if uerr := s.store.UnmarkApplied(ctx, id); uerr != nil {
+				s.logf("approve %s: release applied marker: %v", id, uerr)
+			}
+		}
+
 		_ = s.audit.Log(audit.Event{
-			Kind: "approve.apply", Manifest: id, Source: c.RealIP(),
+			Kind: kind, Manifest: id, Source: c.RealIP(),
 			Entries: len(m.Entries), Result: result.Summary(), Error: err.Error(),
 		})
 
@@ -132,7 +171,7 @@ func (s *Server) doApproval(c *echo.Context) error {
 	}
 
 	_ = s.audit.Log(audit.Event{
-		Kind: "approve.apply", Manifest: id, Source: c.RealIP(),
+		Kind: kind, Manifest: id, Source: c.RealIP(),
 		Entries: len(m.Entries), Result: result.Summary(),
 	})
 

@@ -54,7 +54,10 @@ Operations bot (`cheshmhayash bot serve`):
   No notify sinks are configured; add `bot.notify: [stdout://]` or a chat URL.
 {{- end }}
 {{- if and (not .Values.bot.signingKey) (not .Values.bot.existingSigningKeySecret.name) }}
-  `bot.signingKey` is unset, so /slash and /approve are disabled.
+  `bot.signingKey` is unset, so /approve and /manifest are disabled.
+{{- else if and (not .Values.bot.slashToken) (not .Values.bot.existingSlashTokenSecret.name) }}
+  `bot.slashToken` is unset, so /slash accepts the signing key as its token
+  and the chat platform holds the approval HMAC key. Set `bot.slashToken`.
 {{- end }}
 {{- end }}
 

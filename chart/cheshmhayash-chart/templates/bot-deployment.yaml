@@ -134,6 +134,18 @@ spec:
                   key: signing_key
                   {{- end }}
             {{- end }}
+            {{- if or (eq (include "cheshmhayash-chart.bot.hasManagedSlashToken" .) "true") .Values.bot.existingSlashTokenSecret.name }}
+            - name: CHESHMHAYASH_OPS_BOT__SLASH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  {{- if .Values.bot.existingSlashTokenSecret.name }}
+                  name: {{ .Values.bot.existingSlashTokenSecret.name }}
+                  key: {{ .Values.bot.existingSlashTokenSecret.key | default "slash_token" }}
+                  {{- else }}
+                  name: {{ include "cheshmhayash-chart.bot.slashTokenSecretName" . }}
+                  key: slash_token
+                  {{- end }}
+            {{- end }}
             {{- if .Values.bot.notifySecret }}
             - name: CHESHMHAYASH_OPS_BOT__NOTIFY
               valueFrom:

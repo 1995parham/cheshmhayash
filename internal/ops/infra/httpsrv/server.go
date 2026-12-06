@@ -1,6 +1,6 @@
-// Package httpsrv hosts the bot's HTTP listener: a read-only manifest
-// viewer, a health endpoint, and (in follow-up commits) the slash-command
-// handler plus signed approval URLs.
+// Package httpsrv hosts the bot's HTTP listener: a health endpoint,
+// Prometheus metrics, a token-gated manifest viewer, the slash-command
+// handler and the signed, single-use approval URLs.
 //
 // The package name avoids collision with the stdlib net/http import that
 // callers also need.
@@ -13,6 +13,7 @@ import (
 
 	"github.com/labstack/echo/v5"
 
+	"github.com/1995parham/cheshmhayash/internal/ops/approval"
 	"github.com/1995parham/cheshmhayash/internal/ops/audit"
 	"github.com/1995parham/cheshmhayash/internal/ops/cleanup"
 	"github.com/1995parham/cheshmhayash/internal/ops/infra/metrics"
@@ -23,14 +24,15 @@ import (
 const defaultGracefulTimeout = 10 * time.Second
 
 // Server wraps an Echo instance with the bot-specific dependencies it
-// needs (manifest store, signing key, NATS connector, audit log, logger).
+// needs (manifest store, token signer, NATS connector, audit log, logger).
 type Server struct {
 	e          *echo.Echo
 	listen     string
 	store      store.Store
 	log        *log.Logger
 	audit      *audit.Logger
-	signingKey string
+	signer     *approval.Signer
+	slashToken string
 	connect    cleanup.Connector
 	baseURL    string
 	metrics    *metrics.Metrics
@@ -38,14 +40,23 @@ type Server struct {
 }
 
 // Options groups optional Server inputs that have grown beyond a sensible
-// positional argument list. SigningKey and Connector are optional;
-// supplying neither restricts the listener to the read-only endpoints
-// (/health and /manifest/:id). Audit may be nil; the audit logger
+// positional argument list. SigningKey, SlashToken and Connector are
+// optional; supplying none restricts the listener to /healthz (and
+// /metrics when Metrics is set). Audit may be nil; the audit logger
 // already treats a nil receiver as a no-op. BaseURL is the public URL
 // the bot prints into chat replies (e.g. `https://cheshmhayash.example.com`);
 // only used by the on-demand scan chat command.
 type Options struct {
+	// SigningKey is the HMAC key of the approval and manifest-viewer
+	// tokens. Empty disables /approve and /manifest.
 	SigningKey string
+	// ApprovalTTL is how long a signed URL stays valid; zero means
+	// approval.DefaultTTL.
+	ApprovalTTL time.Duration
+	// SlashToken is the token the chat platform sends with each slash
+	// command. Empty falls back to SigningKey (with a warning), which is
+	// how deployments configured before slash_token existed keep working.
+	SlashToken string
 	Connector  cleanup.Connector
 	Audit      *audit.Logger
 	BaseURL    string
@@ -58,9 +69,10 @@ type Options struct {
 }
 
 // New constructs the Server. Routes are registered immediately so callers
-// can list them in startup logs. SigningKey gates the /slash and
-// /approve endpoints; Connector additionally gates /approve (we don't
-// expose the deletion path without a way to actually delete).
+// can list them in startup logs. SigningKey gates /manifest and /approve;
+// Connector additionally gates /approve (we don't expose the deletion path
+// without a way to actually delete). The slash token (SlashToken, else
+// SigningKey) gates /slash.
 func New(listen string, st store.Store, opts Options, logger *log.Logger) *Server {
 	e := echo.New()
 	s := &Server{
@@ -69,12 +81,20 @@ func New(listen string, st store.Store, opts Options, logger *log.Logger) *Serve
 		store:      st,
 		log:        logger,
 		audit:      opts.Audit,
-		signingKey: opts.SigningKey,
+		signer:     approval.NewSigner(opts.SigningKey, opts.ApprovalTTL),
+		slashToken: opts.SlashToken,
 		connect:    opts.Connector,
 		baseURL:    opts.BaseURL,
 		metrics:    opts.Metrics,
 		protect:    opts.Protect,
 	}
+
+	if s.slashToken == "" && opts.SigningKey != "" {
+		s.slashToken = opts.SigningKey
+		s.logf("WARN: bot.slash_token is not set; /slash accepts signing_key as its token, " +
+			"so the chat platform holds the approval HMAC key. Set bot.slash_token to a separate secret.")
+	}
+
 	s.routes()
 
 	return s
@@ -82,27 +102,33 @@ func New(listen string, st store.Store, opts Options, logger *log.Logger) *Serve
 
 func (s *Server) routes() {
 	s.e.GET("/healthz", s.health)
-	s.e.GET("/manifest/:id", s.getManifest)
 
+	// /metrics is unauthenticated, like most Prometheus targets: it holds
+	// counts and durations, no manifest content. Restrict it with a
+	// NetworkPolicy when that matters.
 	if s.metrics != nil {
 		s.e.GET("/metrics", echo.WrapHandler(s.metrics.Handler()))
 	}
 
-	if s.signingKey != "" {
+	if s.slashToken != "" {
 		s.e.POST("/slash", s.handleSlash)
 	}
 
-	if s.signingKey != "" && s.connect != nil {
+	if s.signer != nil {
+		s.e.GET("/manifest/:id", s.getManifest)
+	}
+
+	if s.signer != nil && s.connect != nil {
 		s.e.GET("/approve/:id", s.previewApproval)
 		s.e.POST("/approve/:id", s.doApproval)
 	}
 }
 
-// SignApproval returns the HMAC-SHA256 token (base64url) that authorises
-// the approval URL for the given manifest ID. Exported so the bot can
-// build the link before sending it to chat.
-func (s *Server) SignApproval(manifestID string) string {
-	return signApproval(s.signingKey, manifestID)
+// logf logs through the server's logger, which may be nil in tests.
+func (s *Server) logf(format string, args ...any) {
+	if s.log != nil {
+		s.log.Printf(format, args...)
+	}
 }
 
 // Start launches the HTTP listener and blocks until ctx is canceled.

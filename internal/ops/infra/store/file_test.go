@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -176,5 +177,67 @@ func TestDialFile(t *testing.T) {
 func TestDialUnknownScheme(t *testing.T) {
 	if _, err := Dial("bogus://x"); err == nil {
 		t.Fatal("expected error for unknown scheme")
+	}
+}
+
+func TestFileAppliedMarker(t *testing.T) {
+	s, err := NewFile(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFile: %v", err)
+	}
+
+	ctx := context.Background()
+	if err := s.Put(ctx, "m-1", sampleManifest()); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	if applied, err := s.Applied(ctx, "m-1"); err != nil || applied {
+		t.Fatalf("Applied before mark = %v, %v; want false, nil", applied, err)
+	}
+
+	if err := s.MarkApplied(ctx, "m-1"); err != nil {
+		t.Fatalf("MarkApplied: %v", err)
+	}
+
+	if err := s.MarkApplied(ctx, "m-1"); !errors.Is(err, ErrApplied) {
+		t.Fatalf("second MarkApplied = %v; want ErrApplied", err)
+	}
+
+	if applied, err := s.Applied(ctx, "m-1"); err != nil || !applied {
+		t.Fatalf("Applied after mark = %v, %v; want true, nil", applied, err)
+	}
+
+	ids, err := s.List(ctx)
+	if err != nil || !reflect.DeepEqual(ids, []string{"m-1"}) {
+		t.Fatalf("List = %v, %v; the marker must not be listed", ids, err)
+	}
+
+	if err := s.UnmarkApplied(ctx, "m-1"); err != nil {
+		t.Fatalf("UnmarkApplied: %v", err)
+	}
+
+	if err := s.MarkApplied(ctx, "m-1"); err != nil {
+		t.Fatalf("MarkApplied after unmark: %v", err)
+	}
+
+	// Put of a new manifest under the same ID clears the marker.
+	if err := s.Put(ctx, "m-1", sampleManifest()); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	if applied, _ := s.Applied(ctx, "m-1"); applied {
+		t.Fatal("Put must clear the applied marker")
+	}
+
+	if err := s.MarkApplied(ctx, "m-1"); err != nil {
+		t.Fatalf("MarkApplied: %v", err)
+	}
+
+	if err := s.Delete(ctx, "m-1"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+
+	if applied, _ := s.Applied(ctx, "m-1"); applied {
+		t.Fatal("Delete must clear the applied marker")
 	}
 }
