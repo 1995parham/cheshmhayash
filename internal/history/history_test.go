@@ -368,9 +368,9 @@ func TestDeletedResourceLeavesTheReport(t *testing.T) {
 }
 
 // TestDeletedResourceKeptOnPartialTick bounds the deletion rule: when
-// fewer servers answer than on the previous tick, a resource missing from
+// fewer servers answer than on the recent ticks, a resource missing from
 // the replies may only be on a server that did not answer, so its series
-// is kept.
+// is kept until no full-size tick is left in replyBaseline.
 func TestDeletedResourceKeptOnPartialTick(t *testing.T) {
 	s := New(Options{Window: 15 * time.Minute, SamplePeriod: 10 * time.Second}, nil)
 	base := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
@@ -394,11 +394,23 @@ func TestDeletedResourceKeptOnPartialTick(t *testing.T) {
 		t.Fatalf("partial samples = %d, want 1", cov.PartialSamples)
 	}
 
-	// A complete tick without the consumer drops it.
+	// A tick where no server answered does not lower the baseline: the
+	// next one-server tick is still partial and keeps the series.
+	now = now.Add(10 * time.Second)
+	s.Record("c1", overview(), now, "")
 	now = now.Add(10 * time.Second)
 	s.Record("c1", overview(jsz("srv-0", map[string][2]uint64{"orders": {1, 1}}, nil)), now, "")
+	if _, ok := s.ConsumerSeries("c1", "$G", "orders", "c", now); !ok {
+		t.Fatal("series dropped after a tick with no replies")
+	}
+
+	// Once the last two-server tick (base+20s) is older than replyBaseline,
+	// one server is the cluster's size: a tick without the consumer is
+	// complete and drops it.
+	now = base.Add(20*time.Second + replyBaseline + 10*time.Second)
+	s.Record("c1", overview(jsz("srv-0", map[string][2]uint64{"orders": {1, 1}}, nil)), now, "")
 	if _, ok := s.ConsumerSeries("c1", "$G", "orders", "c", now); ok {
-		t.Fatal("series must be dropped on the next complete tick")
+		t.Fatal("series must be dropped once the tick is complete")
 	}
 }
 
@@ -426,19 +438,20 @@ func TestCoverageRecovers(t *testing.T) {
 
 	s.Record("c1", two, base, "") // 2 servers
 
-	// srv-1 leaves for good. Only the first one-server tick is partial
-	// (fewer replies than the tick before); later ones compare with each
-	// other and are complete — the flag must not stick.
+	// srv-1 leaves for good. The one-server ticks are partial while the
+	// two-server tick is within replyBaseline (6 ticks at 10s); later ones
+	// compare with each other and are complete — the flag must not stick.
 	for range 12 {
 		tick(one)
 	}
-	if cov := s.Coverage("c1"); cov.PartialSamples != 1 {
-		t.Fatalf("partial samples = %d, want 1 (only the tick that lost a server)", cov.PartialSamples)
+	want := int(replyBaseline / (10 * time.Second))
+	if cov := s.Coverage("c1"); cov.PartialSamples != want {
+		t.Fatalf("partial samples = %d, want %d (the ticks within replyBaseline of the loss)", cov.PartialSamples, want)
 	}
 
 	// A server joining back is not partial either.
 	tick(two)
-	if cov := s.Coverage("c1"); cov.PartialSamples != 1 {
+	if cov := s.Coverage("c1"); cov.PartialSamples != want {
 		t.Fatalf("a server joining must not be partial: %+v", cov)
 	}
 
@@ -463,8 +476,10 @@ func TestCoverageRecovers(t *testing.T) {
 		t.Fatalf("evictions must be reported while recent: %+v", cov)
 	}
 
-	// Quiet again for longer than the window: the eviction count ages out.
-	for range 13 {
+	// Quiet again for longer than the window: the eviction count ages out,
+	// and so do the partial samples of the one-server ticks that followed
+	// the two-server ones (replyBaseline after them).
+	for range 13 + want {
 		tick(one)
 	}
 	if cov := s.Coverage("c1"); cov.EvictedSeries != 0 || !cov.Complete {
@@ -536,5 +551,76 @@ func TestCoverageCountsErrorsAndGaps(t *testing.T) {
 	}
 	if len(cov.Notes) == 0 {
 		t.Fatal("notes must explain the incomplete coverage")
+	}
+}
+
+// TestShrinkingBacklogNotRanked pins growth to the backlog total: a
+// pending that falls faster than ack-pending rises is a shrinking backlog,
+// and the parts keep their sign.
+func TestShrinkingBacklogNotRanked(t *testing.T) {
+	s := New(Options{Window: 15 * time.Minute, SamplePeriod: 10 * time.Second}, nil)
+	base := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	for i := range uint64(6) {
+		// Per 10s tick: pending -500, ack-pending +2.
+		s.Record("c1", overview(jsz("srv-0", map[string][2]uint64{"orders": {1, 1}},
+			map[string][2]uint64{"draining": {10_000 - i*500, i * 2}})), base.Add(time.Duration(i)*10*time.Second), "")
+	}
+	now := base.Add(60 * time.Second)
+	rep, _ := s.Report("c1", now)
+	if len(rep.TopGrowth) != 0 {
+		t.Fatalf("a shrinking backlog is ranked as growing: %+v", rep.TopGrowth)
+	}
+	c, ok := s.ConsumerSeries("c1", "$G", "orders", "draining", now)
+	if !ok || c.Growth == nil {
+		t.Fatalf("consumer series = %+v, %v", c, ok)
+	}
+	if c.Growth.BacklogPerMin != 0 || c.Growth.PendingPerMin >= 0 || c.Growth.AckPendingPerMin <= 0 {
+		t.Errorf("growth = %+v, want no backlog growth, falling pending, rising ack-pending", c.Growth)
+	}
+}
+
+// TestOverCapKeepsHistory pins the cap rule: over max_series_per_cluster
+// the series that already have history keep it, and new ones are refused,
+// instead of every series being evicted and rebuilt with one point.
+func TestOverCapKeepsHistory(t *testing.T) {
+	s := New(Options{Window: 15 * time.Minute, SamplePeriod: 10 * time.Second, MaxSeriesPerCluster: 4}, nil)
+	base := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	consumers := map[string][2]uint64{}
+	for i := range 5 {
+		consumers[fmt.Sprintf("c%d", i)] = [2]uint64{1, 0}
+	}
+	const ticks = 6
+	for i := range ticks {
+		growing := map[string][2]uint64{}
+		for k := range consumers {
+			growing[k] = [2]uint64{uint64(i * 100), 0}
+		}
+		s.Record("c1", overview(jsz("srv-0", map[string][2]uint64{"orders": {1, 1}}, growing)),
+			base.Add(time.Duration(i)*10*time.Second), "")
+	}
+	now := base.Add(ticks * 10 * time.Second)
+
+	s.mu.Lock()
+	var kept, full int
+	for k, se := range s.clusters["c1"].series {
+		if k.Kind == KindStream || k.Kind == KindConsumer {
+			kept++
+			if len(se.pts) == ticks {
+				full++
+			}
+		}
+	}
+	s.mu.Unlock()
+	// One stream and five consumers against a cap of 4: four series are
+	// kept, each with every tick.
+	if kept != 4 || full != 4 {
+		t.Fatalf("kept %d series, %d with all %d points; want 4 and 4", kept, full, ticks)
+	}
+	rep, _ := s.Report("c1", now)
+	if len(rep.TopGrowth) != 3 {
+		t.Errorf("top growth = %d consumers, want the 3 that have a series", len(rep.TopGrowth))
+	}
+	if rep.Coverage.EvictedSeries == 0 {
+		t.Error("refused series must show in coverage")
 	}
 }

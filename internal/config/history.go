@@ -19,8 +19,9 @@ type History struct {
 	WindowSeconds int `json:"window_seconds" koanf:"window_seconds"`
 	// MaxSamplesPerSeries hard-caps one series' points (fast refresh).
 	MaxSamplesPerSeries int `json:"max_samples_per_series" koanf:"max_samples_per_series"`
-	// MaxSeriesPerCluster caps tracked resources per cluster; the least
-	// recently seen are evicted first, so churn cannot grow the store.
+	// MaxSeriesPerCluster caps tracked resources per cluster. A resource
+	// that is gone makes room for a new one; while every tracked resource
+	// is live, new ones are refused, so churn cannot grow the store.
 	MaxSeriesPerCluster int `json:"max_series_per_cluster" koanf:"max_series_per_cluster"`
 	// MaxSeriesTotal caps tracked resources across all clusters.
 	MaxSeriesTotal int `json:"max_series_total" koanf:"max_series_total"`
