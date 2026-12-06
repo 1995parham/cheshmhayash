@@ -100,7 +100,7 @@ test("the content security policy blocks nothing the panel uses", async ({ page 
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "cheshmhayash" })).toBeVisible();
   for (const tab of ["Servers", "Health", "Topology", "Trends", "Tap", "JetStream"]) {
-    await page.getByRole("button", { name: tab }).click();
+    await page.getByRole("tab", { name: tab }).click();
     await page.waitForTimeout(500);
   }
   await page.locator("tr", { hasText: "orders" }).first().click();
