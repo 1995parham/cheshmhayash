@@ -126,6 +126,16 @@ func MCPMux(
 	return cors(requestLog(logger, mux))
 }
 
+// Cache rules of the SPA. Vite names every file under /assets/ by its
+// content hash, so a browser may keep one forever. index.html keeps its
+// name across releases and points at the new hashes, so a browser must
+// check it on every load; without a header it guesses a lifetime from
+// Last-Modified and keeps loading the old bundle after a release.
+const (
+	cacheIndex  = "no-cache"
+	cacheAssets = "public, max-age=31536000, immutable"
+)
+
 // spa serves the built SPA from staticDir. Unknown paths fall back to
 // index.html so client-side routes resolve.
 func spa(mux *http.ServeMux, dir string) {
@@ -141,10 +151,14 @@ func spa(mux *http.ServeMux, dir string) {
 			f, err := http.Dir(dir).Open(strings.TrimPrefix(r.URL.Path, "/"))
 			if err == nil {
 				_ = f.Close()
+				if strings.HasPrefix(r.URL.Path, "/assets/") {
+					w.Header().Set("Cache-Control", cacheAssets)
+				}
 				fs.ServeHTTP(w, r)
 				return
 			}
 		}
+		w.Header().Set("Cache-Control", cacheIndex)
 		http.ServeFile(w, r, dir+"/index.html")
 	})
 }

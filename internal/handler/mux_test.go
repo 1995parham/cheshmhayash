@@ -41,3 +41,36 @@ func TestMuxComponents(t *testing.T) {
 		})
 	}
 }
+
+func TestSPACacheControl(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<html>spa</html>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "assets"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "assets", "index-abc123.js"), []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "banner.png"), []byte("png"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := Mux(nil, nil, Options{StaticDir: dir}, slog.New(slog.DiscardHandler), nil)
+
+	for path, want := range map[string]string{
+		"/":                       cacheIndex,
+		"/streams":                cacheIndex,
+		"/assets/index-abc123.js": cacheAssets,
+		"/banner.png":             "",
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK {
+			t.Errorf("GET %s = %d, want 200", path, rec.Code)
+		}
+		if got := rec.Header().Get("Cache-Control"); got != want {
+			t.Errorf("GET %s: Cache-Control = %q, want %q", path, got, want)
+		}
+	}
+}
