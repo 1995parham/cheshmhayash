@@ -482,6 +482,11 @@ func applyEnvPath(s *Settings, parts []string, val string) error {
 		default:
 			return fmt.Errorf("unknown server key %q", parts[1])
 		}
+	case "history":
+		if len(parts) != 2 {
+			return errors.New("expected history.<key>")
+		}
+		return setHistoryField(&s.History, strings.ToLower(parts[1]), val)
 	case "nats":
 		if len(parts) < 3 {
 			return errors.New("expected nats.<index>.<key>")
@@ -732,6 +737,36 @@ func setNotifyField(n *Notify, key, val string) error {
 	default:
 		return fmt.Errorf("unknown notify field %q", key)
 	}
+	return nil
+}
+
+func setHistoryField(h *History, key, val string) error {
+	if key == "enabled" {
+		b, err := strconv.ParseBool(val)
+		if err != nil {
+			return err
+		}
+		h.Enabled = b
+		return nil
+	}
+	var field *int
+	switch key {
+	case "window_seconds":
+		field = &h.WindowSeconds
+	case "max_samples_per_series":
+		field = &h.MaxSamplesPerSeries
+	case "max_series_per_cluster":
+		field = &h.MaxSeriesPerCluster
+	case "max_series_total":
+		field = &h.MaxSeriesTotal
+	default:
+		return fmt.Errorf("unknown history key %q", key)
+	}
+	n, err := strconv.Atoi(val)
+	if err != nil {
+		return err
+	}
+	*field = n
 	return nil
 }
 

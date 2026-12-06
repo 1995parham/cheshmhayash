@@ -163,3 +163,30 @@ func TestTapDefaultsAndValidation(t *testing.T) {
 		t.Errorf("err = %v, want role and max_rate errors", err)
 	}
 }
+
+func TestHistoryEnv(t *testing.T) {
+	path := writeFile(t, t.TempDir(), "s.toml", "[[nats]]\nname = \"a\"\nurl = \"nats://a:4222\"\n")
+	s, err := Load(path, Quiet())
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !s.History.Enabled {
+		t.Fatal("history must be on by default")
+	}
+
+	t.Setenv("CHESHMHAYASH__HISTORY__ENABLED", "false")
+	t.Setenv("CHESHMHAYASH__HISTORY__WINDOW_SECONDS", "300")
+	t.Setenv("CHESHMHAYASH__HISTORY__MAX_SERIES_TOTAL", "100")
+	s, err = Load(path, Quiet())
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if s.History.Enabled || s.History.WindowSeconds != 300 || s.History.MaxSeriesTotal != 100 {
+		t.Errorf("history = %+v, want the env values", s.History)
+	}
+
+	t.Setenv("CHESHMHAYASH__HISTORY__COLOR", "blue")
+	if _, err := Load(path, Quiet()); err == nil || !strings.Contains(err.Error(), "unknown history key") {
+		t.Errorf("err = %v, want unknown history key", err)
+	}
+}
