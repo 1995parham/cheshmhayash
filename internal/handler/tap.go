@@ -35,8 +35,38 @@ type Tap struct {
 	// only admins may.
 	ReadOnlyAllowed bool
 	// Chains builds the decoder chain for one tap; force is the protobuf
-	// type for every payload, or "".
-	Chains func(force string) codec.Chain
+	// type for every payload, or "". It fails when force names a type the
+	// schema registry does not hold.
+	Chains func(force string) (codec.Chain, error)
+	// Schemas describes the loaded protobuf schemas for the dashboard, so
+	// people know which type decoded a message and where to read it.
+	Schemas TapSchemas
+}
+
+// TapSchemas is the schema state the tap page shows.
+type TapSchemas struct {
+	// TypeHeader is the message header that names a payload's type, or ""
+	// when header lookup is off.
+	TypeHeader string            `json:"type_header"`
+	Sources    []TapSchemaSource `json:"sources"`
+	Subjects   []TapSubjectRule  `json:"subjects"`
+}
+
+// TapSchemaSource is one schema source: the prefix of its message
+// references and where its .proto files live.
+type TapSchemaSource struct {
+	Name       string `json:"name"`
+	Type       string `json:"type"`
+	Path       string `json:"path"`
+	Repository string `json:"repository,omitempty"`
+	Messages   int    `json:"messages"`
+	Skipped    int    `json:"skipped,omitempty"`
+}
+
+// TapSubjectRule maps the subjects that match a pattern to a message type.
+type TapSubjectRule struct {
+	Match   string `json:"match"`
+	Message string `json:"message"`
 }
 
 const (
@@ -58,10 +88,11 @@ func (t *tapHandler) register(mux *http.ServeMux) {
 }
 
 type tapConfigBody struct {
-	Allow              []string `json:"allow"`
-	MaxRate            int      `json:"max_rate"`
-	MaxDurationSeconds int      `json:"max_duration_seconds"`
-	CanTap             bool     `json:"can_tap"`
+	Allow              []string   `json:"allow"`
+	MaxRate            int        `json:"max_rate"`
+	MaxDurationSeconds int        `json:"max_duration_seconds"`
+	CanTap             bool       `json:"can_tap"`
+	Schemas            TapSchemas `json:"schemas"`
 }
 
 func (t *tapHandler) config(w http.ResponseWriter, r *http.Request) {
@@ -70,6 +101,7 @@ func (t *tapHandler) config(w http.ResponseWriter, r *http.Request) {
 		MaxRate:            t.cfg.MaxRate,
 		MaxDurationSeconds: int(t.cfg.MaxDuration.Seconds()),
 		CanTap:             t.permitted(r) == nil,
+		Schemas:            t.cfg.Schemas,
 	})
 }
 
@@ -127,6 +159,11 @@ func (t *tapHandler) stream(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, apiError{Message: fmt.Sprintf("subject %q is not in the tap allow list", subject)})
 		return
 	}
+	chain, err := t.cfg.Chains(r.URL.Query().Get("type"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, apiError{Message: fmt.Sprintf("type: %v", err)})
+		return
+	}
 	c := t.mgr.Get(r.PathValue("cluster"))
 	if c == nil {
 		writeJSON(w, http.StatusNotFound, apiError{Message: "unknown cluster"})
@@ -169,7 +206,7 @@ func (t *tapHandler) stream(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	var st tapStats
-	reason := t.pump(ctx, w, flusher, msgs, sub, t.cfg.Chains(r.URL.Query().Get("type")), &st)
+	reason := t.pump(ctx, w, flusher, msgs, sub, chain, &st)
 	t.log.Info("tap closed", "who", who, "cluster", c.Name(), "subject", subject, "reason", reason,
 		"received", st.Received, "sent", st.Sent, "skipped", st.Skipped, "dropped", st.Dropped)
 }

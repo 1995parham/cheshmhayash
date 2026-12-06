@@ -136,6 +136,7 @@ type_header = "Proto-Type"     # optional; "-" turns the header lookup off
 name = "backend"               # messages are referred to as backend:pkg.Message
 type = "descriptor_set"        # protoc --include_imports --descriptor_set_out / buf build -o
 path = "backend.binpb"         # relative to this file
+repository = "https://github.com/acme/backend-proto"  # optional; the Tap tab links to it
 
 [[sources]]
 name = "map"

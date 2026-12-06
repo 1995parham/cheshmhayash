@@ -2,7 +2,7 @@ import clsx from "clsx";
 import { Pause, Play, Square, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { ApiError, openTap, tapConfig } from "../api";
-import type { TapConfig, TapMessage, TapStats } from "../types";
+import type { TapConfig, TapMessage, TapSchemaSource, TapSchemas, TapStats } from "../types";
 
 // The newest messages kept on screen; older ones scroll out.
 const KEEP = 500;
@@ -175,6 +175,8 @@ export function TapView({ cluster }: Props) {
         {note ? <div className="tap-note">{note}</div> : null}
       </div>
 
+      <SchemasNote schemas={cfg.schemas} />
+
       {shown.length === 0 ? (
         <div className="muted">
           {phase === "live" ? "waiting for messages…" : "Start a tap to see decoded messages."}
@@ -193,6 +195,7 @@ export function TapView({ cluster }: Props) {
                   <span className="muted">{m.size} B</span>
                   {m.notes?.length ? <span className="tap-warn">⚠ {m.notes.length}</span> : null}
                 </summary>
+                {m.type ? <MessageSchema type={m.type} sources={cfg.schemas.sources} /> : null}
                 {m.notes?.map((n) => (
                   <div key={n} className="tap-note">
                     {n}
@@ -207,4 +210,113 @@ export function TapView({ cluster }: Props) {
       )}
     </section>
   );
+}
+
+// SchemasNote says which protobuf schemas decode the tap and where their
+// .proto files live, so people know where to read a message definition.
+function SchemasNote({ schemas }: { schemas: TapSchemas }) {
+  if (schemas.sources.length === 0) {
+    return (
+      <div className="tap-schemas muted">
+        No protobuf schemas are loaded: payloads show as JSON, text or a schemaless dump. Add{" "}
+        <code>[[schemas.sources]]</code> to settings.toml to decode protobuf.
+      </div>
+    );
+  }
+  return (
+    <details className="tap-schemas">
+      <summary>
+        Schemas: {schemas.sources.map((s) => s.name).join(", ")}
+        <span className="muted">
+          {" · "}a message type is <code>source:package.Message</code>
+          {schemas.type_header ? (
+            <>
+              {" · "}type from the <code>{schemas.type_header}</code> header, then the subject rules
+            </>
+          ) : (
+            " · type from the subject rules"
+          )}
+        </span>
+      </summary>
+      <table className="tap-schemas-table">
+        <thead>
+          <tr>
+            <th>source</th>
+            <th>where to read it</th>
+            <th>loaded from</th>
+            <th>messages</th>
+          </tr>
+        </thead>
+        <tbody>
+          {schemas.sources.map((s) => (
+            <tr key={s.name}>
+              <td className="mono">{s.name}</td>
+              <td>
+                <Repository source={s} />
+              </td>
+              <td className="mono muted">
+                {s.type}: {s.path}
+              </td>
+              <td>
+                {s.messages}
+                {s.skipped ? <span className="tap-warn"> · {s.skipped} files skipped</span> : null}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {schemas.subjects.length ? (
+        <table className="tap-schemas-table">
+          <thead>
+            <tr>
+              <th>subject</th>
+              <th>message type</th>
+            </tr>
+          </thead>
+          <tbody>
+            {schemas.subjects.map((r) => (
+              <tr key={r.match}>
+                <td className="mono">{r.match}</td>
+                <td className="mono">{r.message}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : null}
+    </details>
+  );
+}
+
+// MessageSchema names the source of a decoded message and links to it.
+function MessageSchema({ type, sources }: { type: string; sources: TapSchemaSource[] }) {
+  const [name, message] = type.includes(":") ? type.split(":", 2) : ["", type];
+  const source = sources.find((s) => s.name === name);
+  return (
+    <div className="tap-schema muted">
+      schema: <span className="mono">{message}</span>
+      {source ? (
+        <>
+          {" from "}
+          <span className="mono">{source.name}</span>
+          {" · "}
+          <Repository source={source} />
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+// Repository links to a source's repository, or says where it is loaded
+// from when settings.toml names none.
+function Repository({ source }: { source: TapSchemaSource }) {
+  const repo = source.repository;
+  if (!repo) return <span className="muted">no repository set</span>;
+  if (/^https?:\/\//.test(repo)) {
+    return (
+      <a href={repo} target="_blank" rel="noreferrer" className="mono">
+        {repo}
+      </a>
+    );
+  }
+  return <span className="mono">{repo}</span>;
 }

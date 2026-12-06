@@ -40,7 +40,7 @@ func (d *ProtoDecoder) Resolve(msg Message) (ref, origin string) {
 	if d.Force != "" {
 		return d.Force, "--type"
 	}
-	if h := d.typeHeader(); h != "" {
+	if h := d.HeaderName(); h != "" {
 		if v := msg.Header.Get(h); v != "" {
 			return v, "header " + h
 		}
@@ -51,7 +51,9 @@ func (d *ProtoDecoder) Resolve(msg Message) (ref, origin string) {
 	return "", ""
 }
 
-func (d *ProtoDecoder) typeHeader() string {
+// HeaderName is the message header the decoder reads a payload's type
+// from, or "" when header lookup is off.
+func (d *ProtoDecoder) HeaderName() string {
 	switch d.TypeHeader {
 	case "-":
 		return ""

@@ -108,8 +108,12 @@ Live tap — `[tap]` (off by default) registers `GET /api/tap/config` and
 `stats`, `end`) in `internal/handler/tap.go`. It is bounded by `allow`
 (`schema.PatternCovers`), `max_rate`, `max_duration_seconds`, `max_taps`
 and `role` (admin by default when auth is on), logs every tap, and decodes
-with the same chain as `sub`. The SPA's `TapView` reads it with `fetch`
-(not EventSource) so refusals show their reason and nothing reconnects.
+with the same chain as `sub`; a `type` no schema source defines is a 400.
+`/api/tap/config` also returns the loaded schema sources (with their
+optional `repository` URL), the subject rules and the type header, which
+`TapView` shows so people know where a message definition lives. The SPA's
+`TapView` reads the stream with `fetch` (not EventSource) so refusals show
+their reason and nothing reconnects.
 
 Health — `internal/health.Analyze` folds the cached JSZ overview (each
 stream and consumer from its own leader's reply; only the leader knows

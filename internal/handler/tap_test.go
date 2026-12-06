@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	"github.com/1995parham/cheshmhayash/internal/codec"
 	"github.com/1995parham/cheshmhayash/internal/config"
 	"github.com/1995parham/cheshmhayash/internal/natsx"
+	"github.com/1995parham/cheshmhayash/internal/schema"
 )
 
 type tapFixture struct {
@@ -38,7 +40,12 @@ func newTapFixture(t *testing.T, cfg Tap) *tapFixture {
 	}
 	t.Cleanup(mgr.Close)
 
-	cfg.Chains = func(string) codec.Chain { return codec.DefaultFallbacks() }
+	cfg.Chains = func(force string) (codec.Chain, error) {
+		if force != "" {
+			return nil, fmt.Errorf("%w: %s", schema.ErrNotFound, force)
+		}
+		return codec.DefaultFallbacks(), nil
+	}
 	h := Mux(mgr, nil, Options{API: true, Tap: &cfg}, slog.New(slog.DiscardHandler), nil)
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
@@ -60,8 +67,14 @@ type sseEvent struct {
 // channel closes when the stream ends; open owns the response body.
 func (f *tapFixture) open(ctx context.Context, t *testing.T, subject string) (<-chan sseEvent, int) {
 	t.Helper()
+	return f.openQuery(ctx, t, url.Values{"subject": {subject}})
+}
+
+// openQuery is open with the whole query string of the tap request.
+func (f *tapFixture) openQuery(ctx context.Context, t *testing.T, query url.Values) (<-chan sseEvent, int) {
+	t.Helper()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		f.srv.URL+"/api/tap/clusters/local/stream?subject="+url.QueryEscape(subject), nil)
+		f.srv.URL+"/api/tap/clusters/local/stream?"+query.Encode(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +195,14 @@ func TestTapRateLimitAndEnd(t *testing.T) {
 }
 
 func TestTapRejects(t *testing.T) {
-	f := newTapFixture(t, Tap{Allow: []string{"ride.>"}, MaxRate: 10, MaxDuration: time.Minute, MaxTaps: 1})
+	f := newTapFixture(t, Tap{
+		Allow: []string{"ride.>"}, MaxRate: 10, MaxDuration: time.Minute, MaxTaps: 1,
+		Schemas: TapSchemas{
+			TypeHeader: "Proto-Type",
+			Sources:    []TapSchemaSource{{Name: "ride", Type: "proto_dir", Path: "proto", Repository: "https://git.example/ride-proto", Messages: 3}},
+			Subjects:   []TapSubjectRule{{Match: "ride.accepted", Message: "ride:ride.v1.Accepted"}},
+		},
+	})
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 
@@ -194,6 +214,11 @@ func TestTapRejects(t *testing.T) {
 		if _, status := f.open(ctx, t, subject); status != want {
 			t.Errorf("subject %q: status = %d, want %d", subject, status, want)
 		}
+	}
+
+	// A type the schema registry does not hold is refused before the tap opens.
+	if _, status := f.openQuery(ctx, t, url.Values{"subject": {"ride.accepted"}, "type": {"x.Unknown"}}); status != http.StatusBadRequest {
+		t.Errorf("unknown type: status = %d, want 400", status)
 	}
 
 	// MaxTaps is 1: a second open tap is refused.
@@ -219,5 +244,9 @@ func TestTapRejects(t *testing.T) {
 	}
 	if !body.CanTap || body.MaxRate != 10 || len(body.Allow) != 1 {
 		t.Errorf("config = %+v", body)
+	}
+	if len(body.Schemas.Sources) != 1 || body.Schemas.Sources[0].Repository != "https://git.example/ride-proto" ||
+		len(body.Schemas.Subjects) != 1 || body.Schemas.TypeHeader != "Proto-Type" {
+		t.Errorf("schemas = %+v", body.Schemas)
 	}
 }

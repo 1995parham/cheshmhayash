@@ -249,6 +249,23 @@ export interface TapConfig {
   max_rate: number;
   max_duration_seconds: number;
   can_tap: boolean;
+  schemas: TapSchemas;
+}
+
+export interface TapSchemas {
+  // The header that names a payload's type; "" when header lookup is off.
+  type_header: string;
+  sources: TapSchemaSource[];
+  subjects: { match: string; message: string }[];
+}
+
+export interface TapSchemaSource {
+  name: string;
+  type: string;
+  path: string;
+  repository?: string;
+  messages: number;
+  skipped?: number;
 }
 
 export type TapFormat = "protobuf" | "json" | "text" | "protowire" | "binary" | "empty";

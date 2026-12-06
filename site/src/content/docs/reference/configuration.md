@@ -60,6 +60,7 @@ type_header = "Proto-Type"
 name = "shop"
 type = "proto_dir"
 path = "proto"
+repository = "https://github.com/acme/shop-proto"   # optional; shown in the Tap tab
 [[schemas.subjects]]
 match = "shop.orders.created"
 message = "shop:shop.v1.OrderCreated"

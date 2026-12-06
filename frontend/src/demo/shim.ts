@@ -114,7 +114,7 @@ async function health(cluster: string, q: URLSearchParams): Promise<Response> {
 const TAP_SUBJECTS: { subject: string; type?: string; make: (n: number) => unknown }[] = [
   {
     subject: "orders.created",
-    type: "shop.v1.OrderCreated",
+    type: "shop:shop.v1.OrderCreated",
     make: (n) => ({
       orderId: `ord_${100200 + n}`,
       customerId: `cus_${(n * 37) % 9000}`,
@@ -124,7 +124,7 @@ const TAP_SUBJECTS: { subject: string; type?: string; make: (n: number) => unkno
   },
   {
     subject: "orders.packed",
-    type: "shop.v1.OrderPacked",
+    type: "shop:shop.v1.OrderPacked",
     make: (n) => ({
       orderId: `ord_${100180 + n}`,
       warehouse: ["north", "south", "east"][n % 3],
@@ -141,7 +141,7 @@ const TAP_SUBJECTS: { subject: string; type?: string; make: (n: number) => unkno
   },
   {
     subject: "payments.captured",
-    type: "pay.v1.PaymentCaptured",
+    type: "pay:pay.v1.PaymentCaptured",
     make: (n) => ({
       paymentId: `pay_${7700 + n}`,
       orderId: `ord_${100170 + n}`,
@@ -230,7 +230,30 @@ async function route(url: URL, method: string, signal?: AbortSignal | null): Pro
   if (method !== "GET") return json({ message: READ_ONLY }, 403);
 
   if (path === "api/tap/config") {
-    return json({ allow: [">"], max_rate: 50, max_duration_seconds: 120, can_tap: true });
+    return json({
+      allow: [">"],
+      max_rate: 50,
+      max_duration_seconds: 120,
+      can_tap: true,
+      schemas: {
+        type_header: "Proto-Type",
+        sources: [
+          {
+            name: "shop",
+            type: "descriptor_set",
+            path: "/schemas/shop.binpb",
+            repository: "https://github.com/example/shop-proto",
+            messages: 14,
+          },
+          { name: "pay", type: "proto_dir", path: "/schemas/pay/proto", messages: 6 },
+        ],
+        subjects: [
+          { match: "orders.created", message: "shop:shop.v1.OrderCreated" },
+          { match: "orders.packed", message: "shop:shop.v1.OrderPacked" },
+          { match: "payments.captured", message: "pay:pay.v1.PaymentCaptured" },
+        ],
+      },
+    });
   }
   if (segs[1] === "tap" && segs[4] === "stream") return tap(url.searchParams, signal);
 

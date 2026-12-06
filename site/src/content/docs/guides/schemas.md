@@ -23,6 +23,8 @@ A source is one named set of protobuf files. Its name prefixes each message: `sh
 | `descriptor_set` | A file made by `protoc --include_imports --descriptor_set_out=...` or `buf build -o ...`. | CI builds the file, and you ship one artifact. |
 | `proto_dir` | An import root of `.proto` files. All of them are compiled at start. | You have the `.proto` files and no build step. |
 
+A source can name its `repository`, for example the Git URL of its `.proto` files. cheshmhayash does not load anything from it: the dashboard's Tap tab shows it next to each decoded message, so people know where to read the message definition.
+
 A `proto_dir` source can add more import roots with `import_paths`, for example a copy of `googleapis`. The well-known types (`google/protobuf/*.proto`) are built in. A file that does not compile is skipped, not fatal: `schema list -v` says why, and `schema check` fails on it.
 
 ```toml
@@ -30,6 +32,7 @@ A `proto_dir` source can add more import roots with `import_paths`, for example 
 name = "billing"
 type = "descriptor_set"
 path = "billing.binpb"           # buf build -o billing.binpb
+repository = "https://github.com/acme/billing-proto"
 
 [[sources]]
 name = "shop"
@@ -56,7 +59,7 @@ message = "billing:billing.v1.Invoice"
 
 For each message, cheshmhayash takes the first of:
 
-1. The `--type` flag (or the type box in the Tap tab).
+1. The `--type` flag (or the type box in the Tap tab). A type that no source defines is refused: `sub` exits with an error, and the tap answers `400`.
 2. The `Proto-Type` message header. Change the header name with `type_header = "..."`, or turn the lookup off with `type_header = "-"`.
 3. The first subject rule that matches.
 
@@ -170,6 +173,6 @@ The subscriber prints:
 
 The same `schemas.toml` works in the other places:
 
-- **Dashboard tap**: `cheshmhayash serve --schemas schemas.toml`, or `schemas.*` in the Helm chart.
+- **Dashboard tap**: `cheshmhayash serve --schemas schemas.toml`, or `schemas.*` in the Helm chart. The Tap tab lists the loaded sources with their `repository`, the subject rules, and the type header, and each decoded message names its source.
 - **MCP**: `cheshmhayash mcp --allow-sampling --schemas schemas.toml`.
 - **CI**: run `cheshmhayash schema check --schemas schemas.toml` in the schemas repository.

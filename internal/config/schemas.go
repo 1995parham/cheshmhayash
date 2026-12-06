@@ -34,6 +34,10 @@ type SchemaSource struct {
 	// ImportPaths are more import roots for proto_dir (for example a copy
 	// of googleapis), resolved like Path.
 	ImportPaths []string `json:"import_paths,omitempty" koanf:"import_paths"`
+	// Repository is where people read the .proto files of the source, for
+	// example its Git repository URL. The dashboard shows it next to the
+	// decoded messages; it is not used to load the source.
+	Repository string `json:"repository,omitempty" koanf:"repository"`
 }
 
 // SubjectRule maps the subjects that match a NATS pattern to a message.

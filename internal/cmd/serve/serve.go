@@ -260,8 +260,37 @@ func newTap(ctx context.Context, cmd *cli.Command, log *slog.Logger, settings *c
 		MaxDuration:     t.MaxDuration(),
 		MaxTaps:         t.MaxTaps,
 		ReadOnlyAllowed: t.Role == config.TapRoleReadOnly,
-		Chains:          func(force string) codec.Chain { return schemas.Chain(force, false) },
+		Chains: func(force string) (codec.Chain, error) {
+			if force != "" {
+				if _, _, err := schemas.Registry.FindMessage(force); err != nil {
+					return nil, err
+				}
+			}
+			return schemas.Chain(force, false), nil
+		},
+		Schemas: tapSchemas(schemas),
 	}, nil
+}
+
+// tapSchemas describes the loaded schemas for the tap page.
+func tapSchemas(s *cliutil.Schemas) handler.TapSchemas {
+	out := handler.TapSchemas{
+		TypeHeader: s.Proto("", false).HeaderName(),
+		Sources:    make([]handler.TapSchemaSource, 0, len(s.Config.Sources)),
+		Subjects:   make([]handler.TapSubjectRule, 0, len(s.Config.Subjects)),
+	}
+	for _, c := range s.Config.Sources {
+		src := handler.TapSchemaSource{Name: c.Name, Type: c.Type, Path: c.Path, Repository: c.Repository}
+		if loaded := s.Registry.Source(c.Name); loaded != nil {
+			src.Messages = len(loaded.Messages())
+			src.Skipped = len(loaded.Skipped)
+		}
+		out.Sources = append(out.Sources, src)
+	}
+	for _, r := range s.Config.Subjects {
+		out.Subjects = append(out.Subjects, handler.TapSubjectRule{Match: r.Match, Message: r.Message})
+	}
+	return out
 }
 
 // startOverviewCache starts the background JSZ cache that
