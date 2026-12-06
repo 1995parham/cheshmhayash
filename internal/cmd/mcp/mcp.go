@@ -1,7 +1,8 @@
 // Package mcp implements `cheshmhayash mcp`: the MCP server. By default it
 // speaks JSON-RPC 2.0 over stdio for local LLM tool-use. With --http it
 // serves the MCP Streamable HTTP transport at /mcp instead, with the same
-// NATS manager, config and auth model as the dashboard.
+// NATS manager, config and auth model as the dashboard, behind an Origin
+// allow list (--allowed-origin).
 //
 // Both transports share mcp.NewServer. Write tools are gated by --write
 // (CHESHMHAYASH_MCP_WRITE) at start, not by identity.
@@ -38,6 +39,17 @@ func Command() *cli.Command {
 			&cli.StringFlag{
 				Name:  "addr",
 				Usage: "listen address for --http (default: server.host:server.port from config)",
+			},
+			&cli.StringSliceFlag{
+				Name: "allowed-origin",
+				Usage: "browser origin (scheme://host[:port]) that may call /mcp with --http; repeat for more. " +
+					"Requests without an Origin header always pass; any other Origin gets 403",
+				Sources: cli.EnvVars("CHESHMHAYASH_MCP_ALLOWED_ORIGINS"),
+			},
+			&cli.BoolFlag{
+				Name:    "stateless",
+				Usage:   "with --http, keep no MCP sessions (no Mcp-Session-Id) so replicas need no sticky sessions",
+				Sources: cli.EnvVars("CHESHMHAYASH_MCP_STATELESS"),
 			},
 			&cli.BoolFlag{
 				Name:    "write",
@@ -138,13 +150,19 @@ func runHTTP(
 	if addr == "" {
 		addr = settings.Server.Addr()
 	}
-	httpSrv := httpserver.New(addr, handler.MCPMux(srv, authn, mcpKeys, log))
+	opts := mcpserver.HTTPOptions{
+		AllowedOrigins: cmd.StringSlice("allowed-origin"),
+		Stateless:      cmd.Bool("stateless"),
+	}
+	httpSrv := httpserver.New(addr, handler.MCPMux(srv.HTTPHandler(opts), authn, mcpKeys, log))
 	log.Info("starting mcp server",
 		"transport", "http",
 		"address", addr,
 		"path", "/mcp",
 		"clusters", len(settings.NATS),
 		"write_enabled", write,
+		"stateless", opts.Stateless,
+		"allowed_origins", opts.AllowedOrigins,
 	)
 	return httpserver.Run(ctx, httpSrv, log)
 }

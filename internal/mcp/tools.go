@@ -18,11 +18,17 @@ import (
 // tool is one MCP tool entry: the JSON-Schema the client sees plus the
 // handler that runs against natsx. Handlers return the text payload sent
 // back to the model (already valid JSON in our case).
+//
+// destructive marks a tool that changes the cluster (destructiveHint);
+// every other tool is read-only (readOnlyHint). idempotent marks a
+// destructive tool that has no further effect when repeated.
 type tool struct {
 	name        string
 	description string
 	inputSchema map[string]any
 	handler     func(ctx context.Context, s *Server, args json.RawMessage) (string, error)
+	destructive bool
+	idempotent  bool
 }
 
 func buildTools(write bool) []tool {
@@ -153,6 +159,7 @@ func buildTools(write bool) []tool {
 	tools = append(tools,
 		tool{
 			name:        "server_reload",
+			destructive: true,
 			description: "Trigger a config reload on a single server ($SYS.REQ.SERVER.<id>.RELOAD).",
 			inputSchema: schema(map[string]any{
 				"cluster":   stringProp("Configured cluster name."),
@@ -161,7 +168,9 @@ func buildTools(write bool) []tool {
 			handler: toolServerReload,
 		},
 		tool{
-			name: "server_lame_duck",
+			name:        "server_lame_duck",
+			destructive: true,
+			idempotent:  true,
 			description: "Place a server into lame-duck mode (graceful drain). " +
 				"Connections move off to peers; new ones are refused.",
 			inputSchema: schema(map[string]any{
@@ -173,6 +182,7 @@ func buildTools(write bool) []tool {
 		},
 		tool{
 			name:        "server_kick",
+			destructive: true,
 			description: "Forcibly disconnect one client by CID ($SYS.REQ.SERVER.<id>.KICK).",
 			inputSchema: schema(map[string]any{
 				"cluster":   stringProp("Configured cluster name."),
@@ -183,7 +193,9 @@ func buildTools(write bool) []tool {
 			handler: toolServerKick,
 		},
 		tool{
-			name: "stream_update",
+			name:        "stream_update",
+			destructive: true,
+			idempotent:  true,
 			description: "PUT a full StreamConfig to $JS.API.STREAM.UPDATE.<stream>. " +
 				"NATS rejects partial updates — pass the entire config. Some fields " +
 				"(storage, retention) cannot be changed without recreate.",
@@ -196,6 +208,7 @@ func buildTools(write bool) []tool {
 		},
 		tool{
 			name:        "stream_purge",
+			destructive: true,
 			description: "Drop every message from a stream ($JS.API.STREAM.PURGE). Config and consumers stay.",
 			inputSchema: schema(map[string]any{
 				"cluster": stringProp("Configured cluster name."),
@@ -206,6 +219,8 @@ func buildTools(write bool) []tool {
 		},
 		tool{
 			name:        "stream_delete",
+			destructive: true,
+			idempotent:  true,
 			description: "Delete a stream entirely ($JS.API.STREAM.DELETE). Irreversible.",
 			inputSchema: schema(map[string]any{
 				"cluster": stringProp("Configured cluster name."),
@@ -216,6 +231,8 @@ func buildTools(write bool) []tool {
 		},
 		tool{
 			name:        "consumer_delete",
+			destructive: true,
+			idempotent:  true,
 			description: "Delete a consumer ($JS.API.CONSUMER.DELETE).",
 			inputSchema: schema(map[string]any{
 				"cluster":  stringProp("Configured cluster name."),
@@ -226,7 +243,8 @@ func buildTools(write bool) []tool {
 			handler: toolConsumerDelete,
 		},
 		tool{
-			name: "meta_stepdown",
+			name:        "meta_stepdown",
+			destructive: true,
 			description: "Force the JetStream meta-cluster leader to step down " +
 				"($JS.API.META.LEADER.STEPDOWN). Triggers a re-election. " +
 				"Useful before draining the current meta-leader node.",
@@ -237,7 +255,8 @@ func buildTools(write bool) []tool {
 			handler: toolMetaStepdown,
 		},
 		tool{
-			name: "stream_stepdown",
+			name:        "stream_stepdown",
+			destructive: true,
 			description: "Force a stream's raft leader to step down " +
 				"($JS.API.STREAM.LEADER.STEPDOWN.<stream>). Only meaningful " +
 				"on R3+ streams.",
@@ -249,7 +268,8 @@ func buildTools(write bool) []tool {
 			handler: toolStreamStepdown,
 		},
 		tool{
-			name: "consumer_stepdown",
+			name:        "consumer_stepdown",
+			destructive: true,
 			description: "Force a consumer's raft leader to step down " +
 				"($JS.API.CONSUMER.LEADER.STEPDOWN.<stream>.<consumer>). " +
 				"Only meaningful on replicated/durable consumers.",

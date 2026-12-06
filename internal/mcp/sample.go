@@ -29,7 +29,7 @@ type ChainFactory func(force string) codec.Chain
 // content to the model, so the operator turns it on explicitly.
 func (s *Server) EnableSampling(chains ChainFactory) {
 	s.chains = chains
-	s.tools = append(s.tools, tool{
+	s.addTool(tool{
 		name: "subject_sample",
 		description: "Subscribe to a subject on core NATS for a short time and return up to `count` " +
 			"messages with decoded payloads (protobuf by the configured schemas, else JSON, text, a " +

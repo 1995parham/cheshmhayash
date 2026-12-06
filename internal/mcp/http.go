@@ -1,113 +1,79 @@
 package mcp
 
 import (
-	"context"
-	"encoding/json"
-	"errors"
-	"io"
 	"net/http"
+	"net/url"
+	"slices"
+	"strings"
 	"time"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// ServeHTTP implements the MCP "Streamable HTTP" transport at a single
-// endpoint. The two methods of interest:
-//
-//   - POST /mcp  — client sends one JSON-RPC frame in the body; server
-//     returns the JSON-RPC response (or 204 for notifications).
-//     Content-Type: application/json on both directions.
-//   - GET  /mcp  — opens an SSE stream the server can push notifications
-//     through. We have no server-initiated notifications
-//     today, so the stream is a keep-alive that stays open
-//     until the client disconnects. Bare minimum to keep
-//     spec-conformant clients happy.
-//
-// No authentication is enforced — the operator is expected to gate the
-// `/mcp` path with a reverse-proxy bearer/mTLS rule when exposing it.
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodPost:
-		s.servePost(w, r)
-	case http.MethodGet:
-		s.serveSSE(w, r)
-	case http.MethodOptions:
-		w.Header().Set("Allow", "GET, POST, OPTIONS")
-		w.WriteHeader(http.StatusNoContent)
-	default:
-		w.Header().Set("Allow", "GET, POST, OPTIONS")
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-	}
+// HTTPOptions configures the Streamable HTTP transport.
+type HTTPOptions struct {
+	// AllowedOrigins lists the browser origins (scheme://host[:port]) that
+	// may call /mcp. A request without an Origin header is not from a
+	// browser page and always passes; a request whose Origin is not listed
+	// gets 403, as the MCP transport spec requires against DNS rebinding.
+	AllowedOrigins []string
+	// Stateless serves every request in a temporary session and sets no
+	// Mcp-Session-Id, so any replica can answer any request. Use it when
+	// several replicas run behind a load balancer without sticky sessions.
+	Stateless bool
 }
 
-func (s *Server) servePost(w http.ResponseWriter, r *http.Request) {
-	// Cap the body to a reasonable size — JSON-RPC requests are tiny;
-	// blowing 1 MiB is almost certainly an attack or a misuse.
-	const maxBody = 1 << 20
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
-	if err != nil {
-		http.Error(w, "read body: "+err.Error(), http.StatusBadRequest)
-		return
-	}
+// sessionTimeout closes an HTTP session that has seen no request for this
+// long, so clients that vanish without DELETE do not keep sessions forever.
+const sessionTimeout = 30 * time.Minute
 
-	// Honor the request's context for tool calls so a client disconnect
-	// cancels in-flight NATS requests.
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-
-	resp := s.dispatch(ctx, body)
-	if resp == nil {
-		// Notification — JSON-RPC spec says respond with no body.
-		w.WriteHeader(http.StatusAccepted)
-		return
-	}
-
-	buf, err := json.Marshal(resp)
-	if err != nil {
-		s.log.Error("mcp http: marshal response", "err", err)
-		http.Error(w, "encode response", http.StatusInternalServerError)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	if _, err := w.Write(buf); err != nil && !errors.Is(err, context.Canceled) {
-		s.log.Warn("mcp http: write response", "err", err)
-	}
+// HTTPHandler returns the MCP Streamable HTTP transport, to be mounted at
+// /mcp. The SDK handles POST (JSON-RPC, answered as JSON or an SSE stream),
+// GET (the server's SSE stream) and DELETE (end the session), the
+// Mcp-Session-Id and MCP-Protocol-Version headers, and refuses a request
+// that reaches a loopback address with a non-loopback Host. Authentication
+// is not done here: the caller wraps the handler (auth.MCPMiddleware).
+func (s *Server) HTTPHandler(opts HTTPOptions) http.Handler {
+	h := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return s.sdk }, &sdk.StreamableHTTPOptions{
+		Stateless:      opts.Stateless,
+		Logger:         s.log,
+		SessionTimeout: sessionTimeout,
+	})
+	return originGuard(opts.AllowedOrigins, h)
 }
 
-// serveSSE answers GET /mcp with an SSE stream that stays open until the
-// client disconnects. We send a comment heartbeat every 30s so corporate
-// proxies don't kill the idle connection.
-func (s *Server) serveSSE(w http.ResponseWriter, r *http.Request) {
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "streaming not supported", http.StatusInternalServerError)
-		return
-	}
-
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache, no-store")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no") // nginx
-	w.WriteHeader(http.StatusOK)
-
-	// Initial comment so the client sees the stream open immediately.
-	if _, err := io.WriteString(w, ": mcp ready\n\n"); err != nil {
-		return
-	}
-	flusher.Flush()
-
-	ctx := r.Context()
-	ticker := time.NewTicker(30 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			if _, err := io.WriteString(w, ": keep-alive\n\n"); err != nil {
-				return
-			}
-			flusher.Flush()
+// originGuard refuses browser requests from an origin that is not listed.
+// The SDK has no Origin allow list (its CrossOriginProtection option is
+// deprecated and only covers unsafe methods), so this small middleware
+// checks every method, the GET stream included.
+func originGuard(allowed []string, next http.Handler) http.Handler {
+	norm := make([]string, 0, len(allowed))
+	for _, o := range allowed {
+		if n, ok := normalizeOrigin(o); ok {
+			norm = append(norm, n)
 		}
 	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+		if origin == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if n, ok := normalizeOrigin(origin); ok && slices.Contains(norm, n) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		http.Error(w, "origin not allowed", http.StatusForbidden)
+	})
+}
+
+// normalizeOrigin lowercases scheme and host and drops a trailing slash, so
+// "HTTPS://Example.com/" matches "https://example.com". "null" and values
+// that are not scheme://host[:port] do not normalize.
+func normalizeOrigin(o string) (string, bool) {
+	u, err := url.Parse(strings.TrimSuffix(strings.TrimSpace(o), "/"))
+	if err != nil || u.Scheme == "" || u.Host == "" || u.Path != "" || u.RawQuery != "" || u.User != nil {
+		return "", false
+	}
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host), true
 }
