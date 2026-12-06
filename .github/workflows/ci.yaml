@@ -209,3 +209,12 @@ jobs:
             --set tap.enabled=true --set 'tap.allow={orders.>}' \
             --set bot.enabled=true --set bot.signingKey=ci-only \
             --set bot.metrics.serviceMonitor.enabled=true > /dev/null
+
+      # Typical production overrides (image digest, cluster and tap-account
+      # auth, OIDC, MCP keys, tap, bot, ingress), checked against
+      # values.schema.json. ci/ is in .helmignore, so it is not packaged.
+      - name: helm template (typical overrides)
+        run: |
+          helm lint chart/cheshmhayash-chart -f chart/cheshmhayash-chart/ci/typical-values.yaml
+          helm template cheshmhayash chart/cheshmhayash-chart \
+            -f chart/cheshmhayash-chart/ci/typical-values.yaml > /dev/null
