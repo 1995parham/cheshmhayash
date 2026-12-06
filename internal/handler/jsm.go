@@ -8,12 +8,14 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/1995parham/cheshmhayash/internal/history"
 	"github.com/1995parham/cheshmhayash/internal/natsx"
 )
 
 type jsm struct {
 	mgr   *natsx.Manager
 	cache *natsx.OverviewCache // optional; when nil, /overview hits NATS directly
+	hist  *history.Store       // optional; when nil, /history answers 503
 	log   *slog.Logger
 }
 
@@ -21,6 +23,10 @@ func (j *jsm) register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/jsm/clusters/{cluster}/overview", j.overview)
 	mux.HandleFunc("GET /api/jsm/clusters/{cluster}/overview/stream", j.overviewStream)
 	mux.HandleFunc("GET /api/jsm/clusters/{cluster}/health", j.health)
+	mux.HandleFunc("GET /api/jsm/clusters/{cluster}/history", j.historyReport)
+	mux.HandleFunc("GET /api/jsm/clusters/{cluster}/history/servers", j.historyServers)
+	mux.HandleFunc("GET /api/jsm/clusters/{cluster}/history/streams/{stream}", j.historyStream)
+	mux.HandleFunc("GET /api/jsm/clusters/{cluster}/history/consumers/{consumer}", j.historyConsumer)
 	mux.HandleFunc("GET /api/jsm/clusters/{cluster}/streams", j.listStreams)
 	mux.HandleFunc("GET /api/jsm/clusters/{cluster}/streams/{stream}", j.streamInfo)
 	mux.HandleFunc("PUT /api/jsm/clusters/{cluster}/streams/{stream}", j.updateStream)

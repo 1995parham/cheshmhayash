@@ -19,6 +19,7 @@ import (
 	"github.com/1995parham/cheshmhayash/internal/codec"
 	"github.com/1995parham/cheshmhayash/internal/config"
 	"github.com/1995parham/cheshmhayash/internal/handler"
+	"github.com/1995parham/cheshmhayash/internal/history"
 	"github.com/1995parham/cheshmhayash/internal/httpserver"
 	"github.com/1995parham/cheshmhayash/internal/natsx"
 	"github.com/1995parham/cheshmhayash/internal/notify"
@@ -149,7 +150,13 @@ func run(ctx context.Context, cmd *cli.Command) error {
 		if err != nil {
 			return err
 		}
-		cache = startOverviewCache(ctx, log, mgr, period)
+		// The cache is created, the history sink is attached, and only then
+		// are the refreshers started: the sink is read by the refresher
+		// goroutines on every tick, so it must be set before Start.
+		cache = newOverviewCache(log, mgr, period)
+		opts.History = startHistory(log, settings.History, cache, period)
+		cache.Start(ctx)
+		log.Info("overview cache started", "period", period)
 		if opts.Tap, err = newTap(ctx, cmd, log, settings); err != nil {
 			return err
 		}
@@ -293,11 +300,40 @@ func tapSchemas(s *cliutil.Schemas) handler.TapSchemas {
 	return out
 }
 
-// startOverviewCache starts the background JSZ cache that
-// /api/jsm/.../overview reads and /overview/stream subscribes to.
-func startOverviewCache(ctx context.Context, log *slog.Logger, mgr *natsx.Manager, period time.Duration) *natsx.OverviewCache {
-	cache := natsx.NewOverviewCache(mgr, log, period)
-	cache.Start(ctx)
-	log.Info("overview cache started", "period", period)
-	return cache
+// newOverviewCache builds the background JSZ cache that
+// /api/jsm/.../overview reads and /overview/stream subscribes to. It does
+// not start the refreshers: call OverviewCache.Start once every sink is
+// attached (see startHistory).
+func newOverviewCache(log *slog.Logger, mgr *natsx.Manager, period time.Duration) *natsx.OverviewCache {
+	return natsx.NewOverviewCache(mgr, log, period)
+}
+
+// startHistory wires the bounded overview history to the cache's
+// refreshes. It returns nil when [history] is disabled, which makes the
+// /history routes answer 503. The sink consumes the replies the cache
+// already fetched — enabling the feature adds no NATS requests and no
+// payload to the overview stream. It must be called before the cache is
+// started.
+func startHistory(log *slog.Logger, cfg config.History, cache *natsx.OverviewCache, period time.Duration) *history.Store {
+	if !cfg.Enabled {
+		log.Info("overview history disabled")
+		return nil
+	}
+	store := history.New(history.Options{
+		Window:              cfg.Window(),
+		SamplePeriod:        period,
+		MaxSamplesPerSeries: cfg.MaxSamplesPerSeries,
+		MaxSeriesPerCluster: cfg.MaxSeriesPerCluster,
+		MaxSeriesTotal:      cfg.MaxSeriesTotal,
+	}, log)
+	cache.SetSink(func(cluster string, snap natsx.OverviewSnapshot) {
+		store.Record(cluster, snap.Data, snap.Updated, snap.Err)
+	})
+	log.Info("overview history enabled",
+		"window", cfg.Window(),
+		"max_samples_per_series", cfg.MaxSamplesPerSeries,
+		"max_series_per_cluster", cfg.MaxSeriesPerCluster,
+		"max_series_total", cfg.MaxSeriesTotal,
+	)
+	return store
 }

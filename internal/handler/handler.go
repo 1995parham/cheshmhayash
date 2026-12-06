@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/1995parham/cheshmhayash/internal/auth"
+	"github.com/1995parham/cheshmhayash/internal/history"
 	"github.com/1995parham/cheshmhayash/internal/natsx"
 	"github.com/1995parham/cheshmhayash/internal/version"
 )
@@ -28,6 +29,10 @@ type Options struct {
 	// Tap, when non-nil and API is on, registers the live tap under
 	// /api/tap.
 	Tap *Tap
+	// History, when non-nil and API is on, serves the bounded overview
+	// history under /api/jsm/clusters/{c}/history. When nil those routes
+	// answer 503 ("disabled") instead of falling through to the SPA.
+	History *history.Store
 }
 
 // Mux returns a ServeMux with /healthz and the parts that opts selects:
@@ -57,7 +62,7 @@ func Mux(
 		admin := admin{mgr: mgr, log: logger}
 		admin.register(mux)
 
-		jsm := jsm{mgr: mgr, cache: cache, log: logger}
+		jsm := jsm{mgr: mgr, cache: cache, hist: opts.History, log: logger}
 		jsm.register(mux)
 
 		// /api/version is intentionally public (see auth.isPublic) so the SPA
