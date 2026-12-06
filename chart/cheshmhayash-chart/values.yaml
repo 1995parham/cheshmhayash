@@ -80,8 +80,13 @@ resources:
     memory: 128Mi
 
 # ---- probes ----------------------------------------------------------------
-# All three probes hit /healthz on the HTTP port. The startup probe gates
-# the others so a slow first boot does not get killed by livenessProbe.
+# The startup and liveness probes hit /healthz on the HTTP port: it answers
+# as long as the process serves HTTP and never looks at NATS, so a NATS
+# outage does not restart the pod. The readiness probe hits /readyz, which
+# answers 503 only while no configured cluster is connected, so a pod that
+# reaches no NATS at all leaves the Service. The startup probe gates the
+# others so a slow first boot does not get killed by livenessProbe. The MCP
+# workload (mcp.*) uses the same values but probes /healthz for all three.
 probes:
   startup:
     enabled: true
@@ -517,8 +522,12 @@ initContainers: []
 # the resolved settings.toml so config changes trigger a rollout.
 restartOnConfigChange: true
 
-# Service monitor for kube-prometheus-stack. The app currently exposes no
-# /metrics endpoint, so this is off by default — flip when you add one.
+# ServiceMonitor for the Prometheus Operator (kube-prometheus-stack). The
+# dashboard serves Prometheus metrics at /metrics on the http port, without
+# auth: overview refresh duration and failures per cluster, open SSE streams
+# and taps, and notify sent/failed/dropped per provider. Requires the
+# ServiceMonitor CRD in the cluster. `labels` are merged onto the
+# ServiceMonitor, e.g. a Prometheus release selector.
 serviceMonitor:
   enabled: false
   interval: 30s
