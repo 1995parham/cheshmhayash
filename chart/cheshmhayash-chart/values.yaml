@@ -782,13 +782,29 @@ bot:
   # chat messages. Leave empty when ingress.enabled = false.
   baseUrl: ""
 
-  # signing_key gates the /slash + /approve endpoints. One of:
+  # signing_key is the HMAC key of the signed /approve and /manifest URLs;
+  # without it both endpoints are off. One of:
   #   signingKey: <inline string>           # chart-managed Secret
   #   existingSigningKeySecret:             # operator-managed Secret
   #     name: cheshmhayash-signing-key
   #     key: signing_key
   signingKey: ""
   existingSigningKeySecret: {}
+
+  # slash_token is the token Mattermost or Slack sends with each /slash
+  # command. Keep it separate from signingKey so the chat platform never
+  # holds the approval HMAC key. When unset, /slash falls back to the
+  # signing key and the bot logs a warning at start. One of:
+  #   slashToken: <inline string>           # chart-managed Secret
+  #   existingSlashTokenSecret:             # operator-managed Secret
+  #     name: cheshmhayash-slash-token
+  #     key: slash_token
+  slashToken: ""
+  existingSlashTokenSecret: {}
+
+  # How long a signed approve or manifest URL stays valid. An approve URL
+  # also works only once, and stops working if the manifest changes.
+  approvalTTL: 24h
 
   # Pull-mode chat listener. cheshmhayash opens an outbound WebSocket to the
   # Mattermost server using a bot-account token — useful when the chat
