@@ -31,6 +31,10 @@ Server endpoints: `VARZ`, `CONNZ`, `ROUTEZ`, `GATEWAYZ`, `LEAFZ`, `SUBSZ`, `JSZ`
 | `GET` | `/api/jsm/clusters/{c}/overview` | The cluster-wide overview from the cache. `?live=true` skips the cache. |
 | `GET` | `/api/jsm/clusters/{c}/overview/stream` | Server-Sent Events: one frame per cache refresh, and a heartbeat every 20 seconds. |
 | `GET` | `/api/jsm/clusters/{c}/health` | [Health](/cheshmhayash/dashboard/health/) findings. `?min_idle=24h&min_pending=1&live=true`. |
+| `GET` | `/api/jsm/clusters/{c}/history` | [Trends](/cheshmhayash/dashboard/trends/) over the last 15 minutes: how complete the data is, cluster totals, and the five consumer backlogs that grow fastest. |
+| `GET` | `/api/jsm/clusters/{c}/history/servers` | JetStream API totals and request rates of each server. |
+| `GET` | `/api/jsm/clusters/{c}/history/streams/{s}?account=A` | Messages and bytes of one stream over time. |
+| `GET` | `/api/jsm/clusters/{c}/history/consumers/{con}?account=A&stream=S` | Pending and ack-pending of one consumer over time, and its growth rate. |
 | `GET` | `/api/jsm/clusters/{c}/streams?offset=N` | List streams, a page at a time. |
 | `GET` | `/api/jsm/clusters/{c}/streams/{s}` | Stream info. |
 | `PUT` | `/api/jsm/clusters/{c}/streams/{s}` | Update with a full `StreamConfig`. |
@@ -42,6 +46,8 @@ Server endpoints: `VARZ`, `CONNZ`, `ROUTEZ`, `GATEWAYZ`, `LEAFZ`, `SUBSZ`, `JSZ`
 | `GET` | `/api/jsm/clusters/{c}/streams/{s}/consumers/{con}` | Consumer info. |
 | `DELETE` | `/api/jsm/clusters/{c}/streams/{s}/consumers/{con}?confirm=true` | Delete the consumer. |
 | `POST` | `/api/jsm/clusters/{c}/streams/{s}/consumers/{con}/actions/stepdown?confirm=true` | New consumer leader. |
+
+The four `/history` routes answer `503` when `[history] enabled = false`, and the two detail routes answer `404` for a resource that has no samples in the window.
 
 ## Tap
 

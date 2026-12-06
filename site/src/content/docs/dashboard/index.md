@@ -18,13 +18,14 @@ The [live demo](/cheshmhayash/demo/) runs the real dashboard in your browser. It
 | [JetStream](/cheshmhayash/dashboard/jetstream/) | Accounts, streams and consumers of the whole cluster, updated live. | [open](/cheshmhayash/demo/#jetstream) |
 | [Health](/cheshmhayash/dashboard/health/) | What misbehaves, most severe first. | [open](/cheshmhayash/demo/#health) |
 | [Topology](/cheshmhayash/dashboard/topology/) | Raft groups across the servers: who leads, who follows, who is behind. | [open](/cheshmhayash/demo/#topology) |
+| [Trends](/cheshmhayash/dashboard/trends/) | The last 15 minutes: growing backlogs, stream storage, server activity. | [open](/cheshmhayash/demo/#trends) |
 | [Tap](/cheshmhayash/dashboard/tap/) | Live, decoded messages of a subject. Off by default. | [open](/cheshmhayash/demo/#tap) |
 
 ## Live updates
 
 The server keeps one JetStream overview per cluster in a cache. It asks every server for its JSZ report (`$SYS.REQ.SERVER.PING.JSZ`) every 10 seconds, and pushes each new snapshot to the browser over Server-Sent Events. A small pill shows the state: `live`, `polling` (the SSE stream failed and the panel polls), `connecting` or `disconnected`.
 
-Change the period with `serve --overview-period` or `CHESHMHAYASH_OVERVIEW_PERIOD`. The Health tab reads the same cache, so it adds no NATS traffic.
+Change the period with `serve --overview-period` or `CHESHMHAYASH_OVERVIEW_PERIOD`. The Health and Trends tabs read the same cache, so they add no NATS traffic.
 
 ## Roles
 

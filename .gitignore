@@ -23,3 +23,8 @@ vendor/
 # Legacy
 /target/
 **/*.rs.bk
+
+# Local agent tooling and test output
+/.codex/
+/graphify-out/
+/frontend/test-results/
