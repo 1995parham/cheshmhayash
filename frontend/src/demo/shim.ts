@@ -217,6 +217,279 @@ function tap(q: URLSearchParams, signal: AbortSignal | null | undefined): Respon
   return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
 }
 
+// ---- trend history ------------------------------------------------------
+// Synthetic, deterministic trend data for the /history endpoints: the
+// same resource identity always yields the same shape, values drift with
+// wall-clock time like the jittered overview, and points are anchored to
+// 10s buckets so consecutive polls extend one coherent series. Identities
+// come from the recorded overview fixture, so the Trends tab shows the
+// same streams/consumers as the other tabs.
+
+const HISTORY_WINDOW_MS = 15 * 60_000;
+const HISTORY_STEP_MS = 10_000;
+const HISTORY_POINTS = HISTORY_WINDOW_MS / HISTORY_STEP_MS + 1;
+
+type Pt = [number, number, number];
+
+// historyPoints builds a [t, v1, v2] series over the last 15 minutes.
+function historyPoints(f: (minutes: number) => [number, number]): Pt[] {
+  const now = Date.now();
+  const end = Math.floor(now / HISTORY_STEP_MS) * HISTORY_STEP_MS;
+  const out: Pt[] = [];
+  for (let i = HISTORY_POINTS - 1; i >= 0; i--) {
+    const t = end - i * HISTORY_STEP_MS;
+    const m = (t - (end - HISTORY_WINDOW_MS)) / 60_000; // 0..15 minutes
+    const [a, b] = f(m);
+    out.push([t, a, b]);
+  }
+  return out;
+}
+
+function coverage() {
+  const now = Date.now();
+  const end = Math.floor(now / HISTORY_STEP_MS) * HISTORY_STEP_MS;
+  return {
+    from: new Date(end - HISTORY_WINDOW_MS).toISOString(),
+    to: new Date(end).toISOString(),
+    samples: HISTORY_POINTS,
+    samples_expected: HISTORY_POINTS - 1,
+    partial_samples: 0,
+    error_samples: 0,
+    gaps: 0,
+    largest_gap_seconds: 0,
+    evicted_series: 0,
+    complete: true,
+  };
+}
+
+interface Identity {
+  account: string;
+  stream: string;
+  consumer: string;
+}
+
+// fixtureIdentities folds the recorded overview to unique resources.
+async function fixtureIdentities(cluster: string): Promise<{
+  consumers: Identity[];
+  streams: { account: string; stream: string; messages: number; by: number }[];
+  servers: string[];
+}> {
+  const rep = (await load(["api", "jsm", "clusters", cluster, "overview"])) as
+    | { server: { name: string }; data: { account_details?: Json[] } }[]
+    | undefined;
+  const consumers = new Map<string, Identity>();
+  const streams = new Map<
+    string,
+    { account: string; stream: string; messages: number; by: number }
+  >();
+  const servers: string[] = [];
+  for (const r of rep ?? []) {
+    if (r.server?.name) servers.push(r.server.name);
+    for (const a of r.data?.account_details ?? []) {
+      for (const s of (a.stream_detail as Json[] | undefined) ?? []) {
+        const sk = `${a.name}/${String(s.name)}`;
+        const state = (s.state ?? {}) as Json;
+        if (!streams.has(sk)) {
+          streams.set(sk, {
+            account: String(a.name),
+            stream: String(s.name),
+            messages: Number(state.messages ?? 0),
+            by: Math.round(Number(state.bytes ?? 0)),
+          });
+        }
+        for (const c of (s.consumer_detail as Json[] | undefined) ?? []) {
+          const ck = `${sk}/${String(c.name)}`;
+          if (!consumers.has(ck)) {
+            consumers.set(ck, {
+              account: String(a.name),
+              stream: String(s.name),
+              consumer: String(c.name),
+            });
+          }
+        }
+      }
+    }
+  }
+  return { consumers: [...consumers.values()], streams: [...streams.values()], servers };
+}
+
+// backlogShape is one consumer's deterministic growth model. Counts stay
+// non-negative integers like the real NATS counters — hash bit-shifts
+// must be unsigned (`>>` above 2^31 goes negative and % keeps the sign).
+function backlogShape(cluster: string, id: Identity) {
+  const h = hash(`${cluster}/${id.account}/${id.stream}/${id.consumer}`);
+  const pendingRate = (h % 40) / 10 + 0.4; // per minute
+  const ackRate = ((h >>> 5) % 25) / 10;
+  const pending0 = h % 300;
+  const ack0 = (h >>> 3) % 200;
+  const resets = h % 7 === 0 ? [Date.now() - HISTORY_WINDOW_MS / 2] : [];
+  return {
+    pendingRate,
+    ackRate,
+    resets,
+    f: (m: number): [number, number] => {
+      const wobble = Math.sin(m / 2 + (h % 10)) * (pendingRate / 3);
+      let pending: number;
+      let ack: number;
+      if (resets.length > 0 && m < 7.5) {
+        pending = pending0 + pendingRate * m;
+        ack = ack0 + ackRate * m;
+      } else {
+        const base = resets.length > 0 ? pending0 / 3 : pending0;
+        const ackBase = resets.length > 0 ? ack0 / 2 : ack0;
+        pending = base + pendingRate * (resets.length > 0 ? m - 7.5 : m) + wobble;
+        ack = ackBase + ackRate * m;
+      }
+      return [Math.max(0, Math.round(pending)), Math.max(0, Math.round(ack))];
+    },
+  };
+}
+
+async function historyReport(cluster: string): Promise<Response> {
+  const { consumers, streams } = await fixtureIdentities(cluster);
+  const picked = consumers.slice(0, 12).map((id) => ({ id, shape: backlogShape(cluster, id) }));
+  picked.sort(
+    (a, b) => b.shape.pendingRate + b.shape.ackRate - (a.shape.pendingRate + a.shape.ackRate),
+  );
+  const top = picked.slice(0, 5).map(({ id, shape }) => {
+    const end = shape.f(15);
+    return {
+      account: id.account,
+      stream: id.stream,
+      consumer: id.consumer,
+      backlog_per_min: shape.pendingRate + shape.ackRate,
+      pending_per_min: shape.pendingRate,
+      ack_pending_per_min: shape.ackRate,
+      pending: Math.round(end[0]),
+      ack_pending: Math.round(end[1]),
+      observed_seconds: 900,
+      points: HISTORY_POINTS,
+      reset: shape.resets.length > 0,
+    };
+  });
+
+  const totalMsgs = streams.reduce((n, s) => n + s.messages, 0);
+  const totalBy = streams.reduce((n, s) => n + s.by, 0);
+  return json({
+    cluster,
+    generated: new Date().toISOString(),
+    window_seconds: 900,
+    sample_period_seconds: 10,
+    coverage: coverage(),
+    storage: {
+      labels: ["messages", "bytes"],
+      points: historyPoints((m) => [
+        Math.round(totalMsgs * (0.9 + m / 150)),
+        Math.round(totalBy * (0.9 + m / 150)),
+      ]),
+    },
+    assets: {
+      labels: ["streams", "consumers"],
+      points: historyPoints((m) => [streams.length, streams.length * 4 + Math.round(m / 3)]),
+    },
+    top_pending_growth: top,
+  });
+}
+
+async function historyConsumers(
+  cluster: string,
+  consumer: string,
+  q: URLSearchParams,
+): Promise<Response> {
+  const id: Identity = {
+    account: q.get("account") ?? "",
+    stream: q.get("stream") ?? "",
+    consumer,
+  };
+  const shape = backlogShape(cluster, id);
+  return json({
+    account: id.account,
+    stream: id.stream,
+    consumer: id.consumer,
+    coverage: coverage(),
+    backlog: {
+      labels: ["num_pending", "num_ack_pending"],
+      points: historyPoints(shape.f),
+      resets: shape.resets.map((t) => Math.floor(t / HISTORY_STEP_MS) * HISTORY_STEP_MS),
+    },
+    growth: {
+      account: id.account,
+      stream: id.stream,
+      consumer: id.consumer,
+      backlog_per_min: shape.pendingRate + shape.ackRate,
+      pending_per_min: shape.pendingRate,
+      ack_pending_per_min: shape.ackRate,
+      pending: Math.round(shape.f(15)[0]),
+      ack_pending: Math.round(shape.f(15)[1]),
+      observed_seconds: 900,
+      points: HISTORY_POINTS,
+      reset: shape.resets.length > 0,
+    },
+  });
+}
+
+async function historyStreams(
+  cluster: string,
+  stream: string,
+  q: URLSearchParams,
+): Promise<Response> {
+  const account = q.get("account") ?? "";
+  const { streams } = await fixtureIdentities(cluster);
+  const s = streams.find((x) => x.account === account && x.stream === stream) ?? {
+    account,
+    stream,
+    messages: 1000,
+    by: 1_000_000,
+  };
+  const h = hash(`${account}/${stream}`);
+  const rate = (h % 20) / 40;
+  return json({
+    account,
+    stream,
+    coverage: coverage(),
+    storage: {
+      labels: ["messages", "bytes"],
+      points: historyPoints((m) => [
+        Math.round(s.messages * (0.92 + (m / 150) * (1 + rate))),
+        Math.round(s.by * (0.92 + (m / 150) * (1 + rate))),
+      ]),
+      resets: [],
+    },
+  });
+}
+
+async function historyServers(cluster: string): Promise<Response> {
+  const { servers } = await fixtureIdentities(cluster);
+  return json({
+    cluster,
+    coverage: coverage(),
+    generated: new Date().toISOString(),
+    servers: servers.map((name) => {
+      const h = hash(name);
+      const base = (h % 50) / 10 + 0.5;
+      return {
+        server: name,
+        api_rate: {
+          labels: ["req_per_sec", "err_per_sec"],
+          points: historyPoints((m) => [
+            base + Math.sin(m / 2 + (h % 6)) * 0.6,
+            Math.max(0, ((h >>> 7) % 5) / 20 + Math.sin(m / 3) * 0.1),
+          ]),
+        },
+        api_totals: {
+          labels: ["api_total", "api_errors"],
+          points: historyPoints((m) => [Math.round(10_000 * m), Math.round(3 * m)]),
+        },
+        traffic: {
+          available: false,
+          reason:
+            "NATS traffic rates and active connections are not part of the $SYS.REQ.SERVER.PING.JSZ overview snapshot; charting them would require extra VARZ/CONNZ monitoring requests, which this feature does not make. Shown instead: JetStream API request rates derived from the same snapshot.",
+        },
+      };
+    }),
+  });
+}
+
 // ---- router ---------------------------------------------------------------
 
 async function route(url: URL, method: string, signal?: AbortSignal | null): Promise<Response> {
@@ -258,6 +531,16 @@ async function route(url: URL, method: string, signal?: AbortSignal | null): Pro
   if (segs[1] === "tap" && segs[4] === "stream") return tap(url.searchParams, signal);
 
   if (segs[1] === "jsm" && segs[4] === "health") return health(segs[3], url.searchParams);
+
+  if (segs[1] === "jsm" && segs[4] === "history") {
+    const rest = segs.slice(5);
+    if (rest.length === 0) return historyReport(segs[3]);
+    if (rest[0] === "servers") return historyServers(segs[3]);
+    if (rest[0] === "streams" && rest[1]) return historyStreams(segs[3], rest[1], url.searchParams);
+    if (rest[0] === "consumers" && rest[1])
+      return historyConsumers(segs[3], rest[1], url.searchParams);
+    return json({ message: "unknown history resource" }, 404);
+  }
 
   const data = await load(segs);
   if (data === undefined) {

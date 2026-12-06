@@ -1,3 +1,4 @@
+import clsx from "clsx";
 import { CircleDot, Crown, Filter, Minus } from "lucide-react";
 import { useMemo, useState } from "react";
 import { api } from "../api";
@@ -37,10 +38,16 @@ interface ServerStats {
   consumerFollower: number;
 }
 
+// Selection is a persistent (click) highlight: one raft row by label, or
+// one server. Selecting a row highlights its leader and replicas; a
+// server highlights every stream that depends on it.
+type Selection = { kind: "row"; label: string } | { kind: "server"; name: string } | null;
+
 export function TopologyView({ cluster, refreshKey }: Props) {
   const { overview, status, lastError, lastUpdate } = useOverviewStream(cluster, refreshKey);
   const [accountFilter, setAccountFilter] = useState<string>("");
   const [showConsumers, setShowConsumers] = useState(false);
+  const [selection, setSelection] = useState<Selection>(null);
 
   // Derive the server ordering from the overview itself.
   const servers = useMemo<string[]>(() => {
@@ -81,7 +88,7 @@ export function TopologyView({ cluster, refreshKey }: Props) {
       kind: "meta",
       leader: topology.metaRow.leader,
       members: Array.from(topology.metaRow.members.keys()),
-      label: "_meta_",
+      label: topology.metaRow.label,
     },
     ...filteredStreams.map<GraphRaftGroup>((r) => ({
       id: `s/${r.label}`,
@@ -123,10 +130,22 @@ export function TopologyView({ cluster, refreshKey }: Props) {
         <StreamStatus status={status} lastUpdate={lastUpdate} lastError={lastError} />
       </div>
 
+      <SelectionHint
+        selection={selection}
+        rows={[topology.metaRow, ...topology.streamRows, ...topology.consumerRows]}
+        streamRows={topology.streamRows}
+        consumerRows={topology.consumerRows}
+        onClear={() => setSelection(null)}
+      />
+
       <TopologyGraph
         servers={topology.servers}
         groups={graphGroups}
         metaLeader={overview.meta?.leader}
+        selectedServer={selection?.kind === "server" ? selection.name : null}
+        selectedGroup={selection?.kind === "row" ? selection.label : null}
+        onSelectServer={(name) => setSelection(name ? { kind: "server", name } : null)}
+        onSelectGroup={(label) => setSelection(label ? { kind: "row", label } : null)}
       />
 
       <DistributionChart stats={topology.serverStats} servers={topology.servers} />
@@ -146,7 +165,21 @@ export function TopologyView({ cluster, refreshKey }: Props) {
         One Raft group per cluster, owned by <code>$SYS</code>. Manages stream/consumer placement
         decisions. Leader: <b className="mono">{overview.meta?.leader ?? "—"}</b>.
       </p>
-      <Heatmap servers={topology.servers} rows={[topology.metaRow]} />
+      <Heatmap
+        servers={topology.servers}
+        rows={[topology.metaRow]}
+        selection={selection}
+        onSelectRow={(label) =>
+          setSelection((s) =>
+            s?.kind === "row" && s.label === label ? null : { kind: "row", label },
+          )
+        }
+        onSelectServer={(name) =>
+          setSelection((s) =>
+            s?.kind === "server" && s.name === name ? null : { kind: "server", name },
+          )
+        }
+      />
 
       <h4 style={{ margin: "20px 0 6px" }}>
         Stream raft groups <span className="muted">({filteredStreams.length})</span>
@@ -154,7 +187,21 @@ export function TopologyView({ cluster, refreshKey }: Props) {
       <p className="muted" style={{ marginTop: 0 }}>
         One Raft group per replicated stream. Leader receives writes; followers track.
       </p>
-      <Heatmap servers={topology.servers} rows={filteredStreams} />
+      <Heatmap
+        servers={topology.servers}
+        rows={filteredStreams}
+        selection={selection}
+        onSelectRow={(label) =>
+          setSelection((s) =>
+            s?.kind === "row" && s.label === label ? null : { kind: "row", label },
+          )
+        }
+        onSelectServer={(name) =>
+          setSelection((s) =>
+            s?.kind === "server" && s.name === name ? null : { kind: "server", name },
+          )
+        }
+      />
 
       <h4 style={{ margin: "20px 0 6px" }}>
         Consumer raft groups <span className="muted">({filteredConsumers.length})</span>
@@ -170,6 +217,17 @@ export function TopologyView({ cluster, refreshKey }: Props) {
       <Heatmap
         servers={topology.servers}
         rows={showConsumers ? filteredConsumers : filteredConsumers.slice(0, 30)}
+        selection={selection}
+        onSelectRow={(label) =>
+          setSelection((s) =>
+            s?.kind === "row" && s.label === label ? null : { kind: "row", label },
+          )
+        }
+        onSelectServer={(name) =>
+          setSelection((s) =>
+            s?.kind === "server" && s.name === name ? null : { kind: "server", name },
+          )
+        }
       />
       {!showConsumers && filteredConsumers.length > 30 ? (
         <div className="muted" style={{ textAlign: "center", padding: "10px 0" }}>
@@ -423,10 +481,71 @@ function Legend() {
   );
 }
 
+// ---------- selection hint ---------------------------------------------
+
+// SelectionHint names the leader and replicas of a selected raft group,
+// or the dependent streams of a selected server, in text (so the
+// highlight is also readable without the heatmap colors).
+function SelectionHint({
+  selection,
+  rows,
+  streamRows,
+  consumerRows,
+  onClear,
+}: {
+  selection: Selection;
+  rows: RaftRow[];
+  streamRows: RaftRow[];
+  consumerRows: RaftRow[];
+  onClear: () => void;
+}) {
+  if (!selection) return null;
+
+  let text = "";
+  if (selection.kind === "row") {
+    const r = rows.find((x) => x.label === selection.label);
+    if (!r) return null;
+    text =
+      `selected ${r.label} — leader ${r.leader ?? "none"} · replicas ` +
+      `${[...r.members.keys()].join(", ")}`;
+  } else {
+    const inRows = (list: RaftRow[]) => list.filter((r) => r.members.has(selection.name));
+    const streams = inRows(streamRows);
+    const consumers = inRows(consumerRows);
+    const leads = [...streams, ...consumers].filter((r) => r.leader === selection.name).length;
+    text =
+      `selected server ${selection.name} — ${streams.length} stream(s) and ` +
+      `${consumers.length} consumer group(s) depend on it, leads ${leads}`;
+  }
+
+  return (
+    <div className="topo-selection" role="status">
+      <span>{text}</span>
+      <button className="link-btn" onClick={onClear}>
+        clear
+      </button>
+    </div>
+  );
+}
+
 // ---------- heatmap -----------------------------------------------------
 
-function Heatmap({ servers, rows }: { servers: string[]; rows: RaftRow[] }) {
+function Heatmap({
+  servers,
+  rows,
+  selection,
+  onSelectRow,
+  onSelectServer,
+}: {
+  servers: string[];
+  rows: RaftRow[];
+  selection: Selection;
+  onSelectRow: (label: string) => void;
+  onSelectServer: (name: string) => void;
+}) {
   if (rows.length === 0) return <div className="muted">no raft groups</div>;
+  const selectedRow = selection?.kind === "row" ? selection.label : null;
+  const selectedServer = selection?.kind === "server" ? selection.name : null;
   return (
     <div className="topology-matrix-wrap">
       <table className="topology-matrix">
@@ -434,25 +553,46 @@ function Heatmap({ servers, rows }: { servers: string[]; rows: RaftRow[] }) {
           <tr>
             <th className="raft-label">raft group</th>
             {servers.map((s) => (
-              <th key={s} className="server-col" title={s}>
-                <span className="mono">{shortServer(s)}</span>
+              <th
+                key={s}
+                className={`server-col${selectedServer === s ? " col-sel" : ""}`}
+                title={`${s} — click to highlight the streams that depend on this server`}
+              >
+                <button className="link-btn mono" onClick={() => onSelectServer(s)}>
+                  {shortServer(s)}
+                </button>
               </th>
             ))}
           </tr>
         </thead>
         <tbody>
-          {rows.map((r) => (
-            <tr key={r.group + r.label}>
-              <td className="raft-label" title={r.label}>
-                <span className="mono">{r.label}</span>
-              </td>
-              {servers.map((s) => (
-                <td key={s} className={`role role-${roleOf(r, s)}`}>
-                  <RoleGlyph role={roleOf(r, s)} />
+          {rows.map((r) => {
+            const dimmed = selectedServer !== null && !r.members.has(selectedServer);
+            const sel = selectedRow === r.label;
+            return (
+              <tr key={r.group + r.label} className={clsx(sel && "row-sel", dimmed && "row-dim")}>
+                <td
+                  className="raft-label"
+                  title={`${r.label} — click to highlight its leader and replicas`}
+                >
+                  <button className="link-btn mono" onClick={() => onSelectRow(r.label)}>
+                    {r.label}
+                  </button>
                 </td>
-              ))}
-            </tr>
-          ))}
+                {servers.map((s) => {
+                  const role = roleOf(r, s);
+                  return (
+                    <td
+                      key={s}
+                      className={clsx(`role role-${role}`, sel && role !== "absent" && "cell-sel")}
+                    >
+                      <RoleGlyph role={role} />
+                    </td>
+                  );
+                })}
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>

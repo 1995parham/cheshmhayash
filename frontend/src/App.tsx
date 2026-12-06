@@ -1,5 +1,15 @@
 import clsx from "clsx";
-import { Activity, Database, LogOut, Network, Radio, RefreshCw, Server, Users } from "lucide-react";
+import {
+  Activity,
+  Database,
+  LogOut,
+  Network,
+  Radio,
+  RefreshCw,
+  Server,
+  TrendingUp,
+  Users,
+} from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { type ApiError, api } from "./api";
 import { AccountsView } from "./components/AccountsView";
@@ -11,13 +21,14 @@ import { LoginScreen } from "./components/LoginScreen";
 import { ServersView } from "./components/ServersView";
 import { TapView } from "./components/TapView";
 import { TopologyView } from "./components/TopologyView";
+import { TrendView } from "./components/TrendView";
 import { canWrite, displayName, useAuth } from "./hooks/useAuth";
 import { CanWriteProvider } from "./state/access";
 import { ToastProvider, useToast } from "./state/toast";
 
-type Tab = "servers" | "accounts" | "jetstream" | "health" | "topology" | "tap";
+type Tab = "servers" | "accounts" | "jetstream" | "health" | "topology" | "trends" | "tap";
 
-const TABS: Tab[] = ["servers", "accounts", "jetstream", "health", "topology", "tap"];
+const TABS: Tab[] = ["servers", "accounts", "jetstream", "health", "topology", "trends", "tap"];
 
 // The active tab lives in the URL hash (#health), so a tab can be linked
 // and survives a reload.
@@ -131,6 +142,9 @@ function Shell() {
           >
             <Network size={14} /> Topology
           </button>
+          <button className={clsx(tab === "trends" && "active")} onClick={() => setTab("trends")}>
+            <TrendingUp size={14} /> Trends
+          </button>
           <button className={clsx(tab === "tap" && "active")} onClick={() => setTab("tap")}>
             <Radio size={14} /> Tap
           </button>
@@ -139,6 +153,7 @@ function Shell() {
           <label htmlFor="cluster">cluster</label>
           <select
             id="cluster"
+            className="select-pill"
             value={cluster ?? ""}
             onChange={(e) => setCluster(e.target.value)}
             disabled={clusters.length === 0}
@@ -205,6 +220,8 @@ function Shell() {
           <HealthView cluster={cluster} refreshKey={refreshKey} />
         ) : tab === "topology" ? (
           <TopologyView cluster={cluster} refreshKey={refreshKey} />
+        ) : tab === "trends" ? (
+          <TrendView cluster={cluster} refreshKey={refreshKey} />
         ) : (
           <TapView key={cluster} cluster={cluster} />
         )}
