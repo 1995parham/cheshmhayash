@@ -1,6 +1,6 @@
 ---
 title: Trends
-description: The Trends tab charts the last 15 minutes of the cluster: which consumer backlogs grow, how stream storage moves and how busy each server is.
+description: "The Trends tab charts the last 15 minutes of the cluster: which consumer backlogs grow, how stream storage moves and how busy each server is."
 ---
 
 The Trends tab shows how the cluster changed over the last 15 minutes. It reads the same overview snapshots that the other tabs use, so it sends no extra requests to NATS.
