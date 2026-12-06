@@ -53,6 +53,7 @@ max_rate = 20
 max_duration_seconds = 600
 max_taps = 10
 role = "admin"
+custom_login = false    # default; true lets people type a NATS login in the Tap tab
 
 [history]
 enabled = true         # default; false stops recording and the /history routes answer 503

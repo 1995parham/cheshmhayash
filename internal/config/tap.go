@@ -30,6 +30,11 @@ type Tap struct {
 	// Role is the role that may open a tap when auth is on: "admin"
 	// (default) or "readonly" (every signed-in user).
 	Role string `json:"role" koanf:"role"`
+	// CustomLogin lets a person type a NATS user and password in the Tap
+	// tab, for an account no tap account covers. The login is used for
+	// that one tap and is not stored. Off by default: it lets dashboard
+	// users try NATS logins.
+	CustomLogin bool `json:"custom_login" koanf:"custom_login"`
 }
 
 // MaxDuration is MaxDurationSeconds as a duration.

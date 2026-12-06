@@ -260,7 +260,7 @@ func newTap(ctx context.Context, cmd *cli.Command, log *slog.Logger, settings *c
 	}
 	log.Info("tap enabled",
 		"allow", t.Allow, "max_rate", t.MaxRate, "max_duration", t.MaxDuration(),
-		"max_taps", t.MaxTaps, "role", t.Role, "schema_sources", schemas.Registry.Len())
+		"max_taps", t.MaxTaps, "role", t.Role, "custom_login", t.CustomLogin, "schema_sources", schemas.Registry.Len())
 	return &handler.Tap{
 		Allow:           t.Allow,
 		MaxRate:         t.MaxRate,
@@ -275,7 +275,8 @@ func newTap(ctx context.Context, cmd *cli.Command, log *slog.Logger, settings *c
 			}
 			return schemas.Chain(force, false), nil
 		},
-		Schemas: tapSchemas(schemas),
+		Schemas:     tapSchemas(schemas),
+		CustomLogin: t.CustomLogin,
 	}, nil
 }
 

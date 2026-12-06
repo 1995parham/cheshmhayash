@@ -42,7 +42,17 @@ type Tap struct {
 	// Schemas describes the loaded protobuf schemas for the dashboard, so
 	// people know which type decoded a message and where to read it.
 	Schemas TapSchemas
+	// CustomLogin accepts a NATS user and password from the request
+	// headers TapUserHeader and TapPasswordHeader, for that tap only.
+	CustomLogin bool
 }
+
+// The request headers of a custom tap login. They are headers, not query
+// parameters, so access logs do not record the password.
+const (
+	TapUserHeader     = "X-Tap-User"
+	TapPasswordHeader = "X-Tap-Password"
+)
 
 // TapSchemas is the schema state the tap page shows.
 type TapSchemas struct {
@@ -93,6 +103,7 @@ type tapConfigBody struct {
 	MaxRate            int               `json:"max_rate"`
 	MaxDurationSeconds int               `json:"max_duration_seconds"`
 	CanTap             bool              `json:"can_tap"`
+	CustomLogin        bool              `json:"custom_login"`
 	Schemas            TapSchemas        `json:"schemas"`
 	Clusters           []tapClusterLogin `json:"clusters"`
 }
@@ -123,6 +134,7 @@ func (t *tapHandler) config(w http.ResponseWriter, r *http.Request) {
 		MaxRate:            t.cfg.MaxRate,
 		MaxDurationSeconds: int(t.cfg.MaxDuration.Seconds()),
 		CanTap:             t.permitted(r) == nil,
+		CustomLogin:        t.cfg.CustomLogin,
 		Schemas:            t.cfg.Schemas,
 		Clusters:           clusters,
 	})
@@ -193,13 +205,9 @@ func (t *tapHandler) stream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	account := r.URL.Query().Get("account")
-	conn, err := c.TapConn(account)
-	if errors.Is(err, natsx.ErrUnknownTapAccount) {
-		writeJSON(w, http.StatusBadRequest, apiError{Message: err.Error()})
-		return
-	}
-	if err != nil {
-		upstreamError(w, t.log, err)
+	login := tapLogin{user: r.Header.Get(TapUserHeader), password: r.Header.Get(TapPasswordHeader)}
+	if err := t.checkLogin(login, account); err != nil {
+		writeJSON(w, err.status, apiError{Message: err.msg})
 		return
 	}
 	flusher, ok := w.(http.Flusher)
@@ -214,6 +222,15 @@ func (t *tapHandler) stream(w http.ResponseWriter, r *http.Request) {
 	}
 	defer t.open.Add(-1)
 
+	conn, err := t.conn(c, login, account)
+	if err != nil {
+		t.connError(w, err)
+		return
+	}
+	if login.set() {
+		defer conn.Close()
+	}
+
 	msgs := make(chan *nats.Msg, tapBuffer)
 	sub, err := conn.ChanSubscribe(subject, msgs)
 	if err != nil {
@@ -226,7 +243,7 @@ func (t *tapHandler) stream(w http.ResponseWriter, r *http.Request) {
 	if id, ok := auth.FromContext(r.Context()); ok {
 		who = id.Email
 	}
-	t.log.Info("tap opened", "who", who, "cluster", c.Name(), "account", account, "subject", subject)
+	t.log.Info("tap opened", "who", who, "cluster", c.Name(), "account", account, "login", login.user, "subject", subject)
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache, no-store")
@@ -240,8 +257,56 @@ func (t *tapHandler) stream(w http.ResponseWriter, r *http.Request) {
 
 	var st tapStats
 	reason := t.pump(ctx, w, flusher, msgs, sub, chain, &st)
-	t.log.Info("tap closed", "who", who, "cluster", c.Name(), "account", account, "subject", subject, "reason", reason,
+	t.log.Info("tap closed", "who", who, "cluster", c.Name(), "account", account, "login", login.user, "subject", subject, "reason", reason,
 		"received", st.Received, "sent", st.Sent, "skipped", st.Skipped, "dropped", st.Dropped)
+}
+
+// tapLogin is a NATS login typed in the Tap tab; empty when none was.
+type tapLogin struct{ user, password string }
+
+func (l tapLogin) set() bool { return l.user != "" || l.password != "" }
+
+type tapRefusal struct {
+	status int
+	msg    string
+}
+
+// checkLogin refuses a custom login the settings do not allow, or one
+// that comes with a tap account too.
+func (t *tapHandler) checkLogin(login tapLogin, account string) *tapRefusal {
+	switch {
+	case !login.set():
+		return nil
+	case !t.cfg.CustomLogin:
+		return &tapRefusal{http.StatusForbidden, "custom tap logins are off; set [tap] custom_login = true"}
+	case account != "":
+		return &tapRefusal{http.StatusBadRequest, "use a tap account or a custom login, not both"}
+	case login.user == "" || login.password == "":
+		return &tapRefusal{http.StatusBadRequest, "a custom login needs a user and a password"}
+	}
+	return nil
+}
+
+// conn returns the connection a tap subscribes with: a new one for a
+// custom login, else the tap account's or the cluster's own.
+func (t *tapHandler) conn(c *natsx.Cluster, login tapLogin, account string) (*nats.Conn, error) {
+	if login.set() {
+		return c.DialTap(login.user, login.password)
+	}
+	return c.TapConn(account)
+}
+
+// connError answers a tap whose connection failed. A refused login is the
+// person's mistake, so it is a 403 with the server's reason, not a 502.
+func (t *tapHandler) connError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, natsx.ErrUnknownTapAccount):
+		writeJSON(w, http.StatusBadRequest, apiError{Message: err.Error()})
+	case errors.Is(err, nats.ErrAuthorization):
+		writeJSON(w, http.StatusForbidden, apiError{Message: "NATS refused the login: " + err.Error()})
+	default:
+		upstreamError(w, t.log, err)
+	}
 }
 
 // pump sends messages until the tap ends and returns why it ended.

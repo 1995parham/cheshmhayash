@@ -124,7 +124,11 @@ cluster the account of its own login (`$SYS.REQ.USER.INFO`, cached) and
 its `[[nats.tap_accounts]]`. A subscription sees only its login's account,
 and the cluster login is usually `$SYS`, so `?account=` subscribes with a
 tap account's login instead (`natsx.Cluster.TapConn`, dialled lazily and
-kept; an unknown name is a 400). The SPA's
+kept; an unknown name is a 400). With `[tap].custom_login` (off by
+default) a tap may instead carry a typed login in the `X-Tap-User` /
+`X-Tap-Password` headers (never the query: access logs): the handler
+dials it for that tap only (`natsx.Cluster.DialTap`, no reconnect,
+closed at the end); a refused login is a 403. The SPA's
 `TapView` reads the stream with `fetch` (not EventSource) so refusals show
 their reason and nothing reconnects.
 

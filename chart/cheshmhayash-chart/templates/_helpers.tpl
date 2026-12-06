@@ -377,6 +377,7 @@ max_rate = {{ .Values.tap.maxRate }}
 max_duration_seconds = {{ .Values.tap.maxDurationSeconds }}
 max_taps = {{ .Values.tap.maxTaps }}
 role = {{ .Values.tap.role | quote }}
+custom_login = {{ .Values.tap.customLogin | default false }}
 {{- end }}
 {{- end }}
 

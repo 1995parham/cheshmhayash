@@ -154,7 +154,7 @@ func TestTapDefaultsAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if !s.Tap.Enabled || s.Tap.MaxRate != 20 || s.Tap.MaxTaps != 10 || s.Tap.Role != TapRoleAdmin || s.Tap.MaxDuration().Minutes() != 10 {
+	if !s.Tap.Enabled || s.Tap.MaxRate != 20 || s.Tap.MaxTaps != 10 || s.Tap.Role != TapRoleAdmin || s.Tap.MaxDuration().Minutes() != 10 || s.Tap.CustomLogin {
 		t.Errorf("tap = %+v, want the defaults with enabled and allow set", s.Tap)
 	}
 

@@ -335,6 +335,8 @@ export interface TapConfig {
   max_rate: number;
   max_duration_seconds: number;
   can_tap: boolean;
+  // The Tap tab may take a NATS user and password ([tap] custom_login).
+  custom_login: boolean;
   schemas: TapSchemas;
   clusters: TapClusterLogin[];
 }

@@ -29,6 +29,7 @@ max_rate = 20                # messages per second per browser; the rest are cou
 max_duration_seconds = 600   # a tap closes after this long
 max_taps = 10                # concurrent taps per dashboard process
 role = "admin"               # with auth on: "admin" (default) or "readonly"
+custom_login = false         # true lets people type a NATS login in the Tap tab
 ```
 
 ## Accounts
@@ -50,4 +51,10 @@ password = "..."              # or creds_file; no credentials means an anonymous
 
 The dashboard connects with a tap account on the first tap that uses it. The password can come from `CHESHMHAYASH__NATS__0__TAP_ACCOUNTS__0__PASSWORD`. In the Helm chart, a cluster takes `tapAccounts`, each with an `existingSecret`, and the tap settings are under `tap.*`.
 
-If a tap is refused (outside `allow`, too many taps, wrong role, unknown account), the panel shows the reason.
+### A login typed in the Tap tab
+
+With `custom_login = true`, the account list also offers "other login…". Pick it, type a NATS user and password, and start the tap: it subscribes in the account that login is in. The browser sends the login in request headers, not in the URL, so access logs do not record the password. The dashboard opens a connection for that tap only, closes it when the tap ends and stores nothing. The tap log names the user. A wrong password is refused with the server's reason.
+
+The option is off by default, because it lets everyone who may tap try NATS logins through the dashboard. Prefer tap accounts for the accounts people tap often. In the Helm chart, set `tap.customLogin: true`.
+
+If a tap is refused (outside `allow`, too many taps, wrong role, unknown account, a refused login), the panel shows the reason.

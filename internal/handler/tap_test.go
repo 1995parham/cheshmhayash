@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -28,6 +29,8 @@ import (
 type tapFixture struct {
 	srv *httptest.Server
 	pub *nats.Conn
+	// header is sent with every tap request.
+	header http.Header
 }
 
 func newTapFixture(t *testing.T, cfg Tap) *tapFixture {
@@ -81,6 +84,7 @@ func (f *tapFixture) openQuery(ctx context.Context, t *testing.T, query url.Valu
 	if err != nil {
 		t.Fatal(err)
 	}
+	maps.Copy(req.Header, f.header)
 	resp, err := http.DefaultClient.Do(req) //nolint:bodyclose // closed below, or by the reader goroutine for a 200
 	if err != nil {
 		t.Fatal(err)
@@ -258,7 +262,11 @@ func TestTapRejects(t *testing.T) {
 // account. The cluster logs in to the system account, as the dashboard
 // needs for $SYS requests, and sees no application message; the tap
 // account "apps" logs in to the application account and sees them.
-func TestTapAccounts(t *testing.T) {
+// newAccountsFixture runs a server with an application account (APP,
+// user app) and a system account (SYS, user admin). The cluster logs in as
+// admin and has the tap account "apps"; the publisher is in APP.
+func newAccountsFixture(t *testing.T, cfg Tap) *tapFixture {
+	t.Helper()
 	conf := filepath.Join(t.TempDir(), "nats.conf")
 	if err := os.WriteFile(conf, []byte(`
 listen: 127.0.0.1:-1
@@ -281,8 +289,8 @@ system_account: SYS
 		t.Fatal(err)
 	}
 	t.Cleanup(mgr.Close)
-	cfg := Tap{MaxRate: 1000, MaxDuration: 1500 * time.Millisecond, MaxTaps: 4,
-		Chains: func(string) (codec.Chain, error) { return codec.DefaultFallbacks(), nil }}
+	cfg.MaxRate, cfg.MaxDuration, cfg.MaxTaps = 1000, 1500*time.Millisecond, 4
+	cfg.Chains = func(string) (codec.Chain, error) { return codec.DefaultFallbacks(), nil }
 	srv := httptest.NewServer(Mux(mgr, nil, Options{API: true, Tap: &cfg}, slog.New(slog.DiscardHandler), nil))
 	t.Cleanup(srv.Close)
 	pub, err := nats.Connect(ns.ClientURL(), nats.UserInfo("app", "app"))
@@ -290,12 +298,13 @@ system_account: SYS
 		t.Fatal(err)
 	}
 	t.Cleanup(pub.Close)
-	f := &tapFixture{srv: srv, pub: pub}
+	return &tapFixture{srv: srv, pub: pub}
+}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/tap/config", nil)
+// tapConfig reads /api/tap/config.
+func (f *tapFixture) tapConfig(ctx context.Context, t *testing.T) tapConfigBody {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.srv.URL+"/api/tap/config", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,6 +318,34 @@ system_account: SYS
 	if err != nil {
 		t.Fatal(err)
 	}
+	return body
+}
+
+// count runs one tap to its MaxDuration and returns the messages it got.
+func (f *tapFixture) count(ctx context.Context, t *testing.T, query url.Values) int {
+	t.Helper()
+	events, status := f.openQuery(ctx, t, query)
+	if status != http.StatusOK {
+		t.Fatalf("%v: status = %d", query, status)
+	}
+	n := 0
+	for ev := range events {
+		if ev.name == "message" {
+			n++
+		}
+	}
+	return n
+}
+
+func TestTapAccounts(t *testing.T) {
+	f := newAccountsFixture(t, Tap{})
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+
+	body := f.tapConfig(ctx, t)
+	if body.CustomLogin {
+		t.Error("custom_login is on by default")
+	}
 	if len(body.Clusters) != 1 || body.Clusters[0].LoginAccount != "SYS" || !slices.Equal(body.Clusters[0].Accounts, []string{"apps"}) {
 		t.Fatalf("clusters = %+v, want local with login account SYS and tap account apps", body.Clusters)
 	}
@@ -317,28 +354,56 @@ system_account: SYS
 		t.Errorf("unknown account: status = %d, want 400", status)
 	}
 
+	f.header = http.Header{TapUserHeader: {"app"}, TapPasswordHeader: {"app"}}
+	if _, status := f.openQuery(ctx, t, url.Values{"subject": {"demo.a"}}); status != http.StatusForbidden {
+		t.Errorf("custom login while off: status = %d, want 403", status)
+	}
+	f.header = nil
+
 	stop := make(chan struct{})
 	defer close(stop)
-	go publishUntil(pub, stop, "demo.a", []byte(`{"n":1}`))
+	go publishUntil(f.pub, stop, "demo.a", []byte(`{"n":1}`))
 
-	count := func(query url.Values) int {
-		t.Helper()
-		events, status := f.openQuery(ctx, t, query)
-		if status != http.StatusOK {
-			t.Fatalf("%v: status = %d", query, status)
-		}
-		n := 0
-		for ev := range events { // ends with the tap's MaxDuration
-			if ev.name == "message" {
-				n++
-			}
-		}
-		return n
-	}
-	if n := count(url.Values{"subject": {"demo.a"}}); n != 0 {
+	if n := f.count(ctx, t, url.Values{"subject": {"demo.a"}}); n != 0 {
 		t.Errorf("the system-account login saw %d application messages, want 0", n)
 	}
-	if n := count(url.Values{"subject": {"demo.a"}, "account": {"apps"}}); n == 0 {
+	if n := f.count(ctx, t, url.Values{"subject": {"demo.a"}, "account": {"apps"}}); n == 0 {
 		t.Error("the apps tap account saw no message")
+	}
+}
+
+func TestTapCustomLogin(t *testing.T) {
+	f := newAccountsFixture(t, Tap{CustomLogin: true})
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+
+	if !f.tapConfig(ctx, t).CustomLogin {
+		t.Error("custom_login = false, want true")
+	}
+	for _, tc := range []struct {
+		name   string
+		header http.Header
+		query  url.Values
+		want   int
+	}{
+		{"wrong password", http.Header{TapUserHeader: {"app"}, TapPasswordHeader: {"nope"}}, nil, http.StatusForbidden},
+		{"no password", http.Header{TapUserHeader: {"app"}}, nil, http.StatusBadRequest},
+		{"with an account", http.Header{TapUserHeader: {"app"}, TapPasswordHeader: {"app"}}, url.Values{"account": {"apps"}}, http.StatusBadRequest},
+	} {
+		f.header = tc.header
+		q := url.Values{"subject": {"demo.a"}}
+		maps.Copy(q, tc.query)
+		if _, status := f.openQuery(ctx, t, q); status != tc.want {
+			t.Errorf("%s: status = %d, want %d", tc.name, status, tc.want)
+		}
+	}
+
+	stop := make(chan struct{})
+	defer close(stop)
+	go publishUntil(f.pub, stop, "demo.a", []byte(`{"n":1}`))
+
+	f.header = http.Header{TapUserHeader: {"app"}, TapPasswordHeader: {"app"}}
+	if n := f.count(ctx, t, url.Values{"subject": {"demo.a"}}); n == 0 {
+		t.Error("the custom login saw no message")
 	}
 }

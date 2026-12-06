@@ -150,9 +150,9 @@ schemas:
 # ---- live tap ---------------------------------------------------------------
 # The dashboard's Tap view streams decoded messages of a subject (core NATS,
 # no JetStream consumer), decoded with `schemas` when set. It shows message
-# content, so it is off by default. The connection's account decides what is
-# visible: a system-account cluster entry sees only $SYS subjects, so add a
-# cluster entry with an application user to tap application subjects.
+# content, so it is off by default. The login's account decides what is
+# visible: a system-account login sees only $SYS subjects, so give a cluster
+# `tapAccounts` (below, under `clusters`) to tap application subjects.
 tap:
   enabled: false
   # Subject patterns a tap must stay inside; empty allows any subject.
@@ -165,6 +165,9 @@ tap:
   maxTaps: 10
   # Who may tap when auth is on: "admin" or "readonly".
   role: admin
+  # Let people type a NATS user and password in the Tap tab, used for that
+  # one tap and never stored. It lets dashboard users try NATS logins.
+  customLogin: false
 
 # ---- dashboard components -------------------------------------------------
 # Parts of `cheshmhayash serve` that the dashboard Deployment runs (passed as

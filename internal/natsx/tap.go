@@ -84,6 +84,18 @@ func (c *Cluster) TapConn(account string) (*nats.Conn, error) {
 	return nc, nil
 }
 
+// DialTap connects with a login a person typed, for one tap. It never
+// reconnects, and the caller closes it when the tap ends.
+func (c *Cluster) DialTap(user, password string) (*nats.Conn, error) {
+	opts := append(dialOptions("cheshmhayash/"+c.name+"/tap/login/"+user, c.name,
+		c.requestTimeout, "", user, password), nats.NoReconnect())
+	nc, err := nats.Connect(c.url, opts...)
+	if err != nil {
+		return nil, fmt.Errorf("connect to %s as %q: %w", c.name, user, err)
+	}
+	return nc, nil
+}
+
 // LoginAccount names the account the cluster's own login is in, asked once
 // with $SYS.REQ.USER.INFO and then remembered. It is "" when the server
 // does not answer, and is asked again next time.

@@ -241,6 +241,12 @@ export function aggregateOverview(
 
 export const tapConfig = () => http<TapConfig>("GET", "/api/tap/config");
 
+// TapLogin is a NATS login typed in the Tap tab, used for one tap.
+export interface TapLogin {
+  user: string;
+  password: string;
+}
+
 export interface TapHandlers {
   onMessage: (m: TapMessage) => void;
   onStats: (s: TapStats) => void;
@@ -256,13 +262,18 @@ export async function openTap(
   subject: string,
   type: string,
   account: string,
+  login: TapLogin | null,
   signal: AbortSignal,
   h: TapHandlers,
 ): Promise<void> {
   const q = new URLSearchParams({ subject });
   if (type) q.set("type", type);
   if (account) q.set("account", account);
-  const r = await fetch(`/api/tap/clusters/${enc(cluster)}/stream?${q}`, { signal });
+  // A typed login goes in headers, so access logs never see the password.
+  const headers: Record<string, string> = login
+    ? { "X-Tap-User": login.user, "X-Tap-Password": login.password }
+    : {};
+  const r = await fetch(`/api/tap/clusters/${enc(cluster)}/stream?${q}`, { signal, headers });
   if (!r.ok || !r.body) throw new ApiError(r.status, await readBody(r));
 
   const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();

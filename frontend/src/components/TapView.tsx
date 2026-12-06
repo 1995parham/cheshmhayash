@@ -7,6 +7,10 @@ import type { TapConfig, TapMessage, TapSchemaSource, TapSchemas, TapStats } fro
 // The newest messages kept on screen; older ones scroll out.
 const KEEP = 500;
 
+// The account pick that means "a login typed here". Tap account names come
+// from settings.toml, and a NATS account name never has a space.
+const CUSTOM = "custom login";
+
 interface Props {
   cluster: string;
 }
@@ -22,8 +26,11 @@ export function TapView({ cluster }: Props) {
   const [cfgErr, setCfgErr] = useState<string | null>(null);
   const [subject, setSubject] = useState("");
   const [type, setType] = useState("");
-  // The tap account to subscribe with; "" is the cluster's own login.
+  // The tap account to subscribe with; "" is the cluster's own login and
+  // CUSTOM the user and password typed below.
   const [account, setAccount] = useState("");
+  const [user, setUser] = useState("");
+  const [password, setPassword] = useState("");
   const [filter, setFilter] = useState("");
   const [messages, setMessages] = useState<TapMessage[]>([]);
   const [stats, setStats] = useState<TapStats | null>(null);
@@ -49,6 +56,7 @@ export function TapView({ cluster }: Props) {
   // biome-ignore lint/correctness/useExhaustiveDependencies: cluster is the intentional trigger.
   useEffect(() => {
     setAccount("");
+    setPassword("");
     return () => abort.current?.abort();
   }, [cluster]);
 
@@ -63,6 +71,11 @@ export function TapView({ cluster }: Props) {
       setNote("enter a subject, for example orders.>");
       return;
     }
+    const custom = account === CUSTOM;
+    if (custom && (!user.trim() || !password)) {
+      setNote("enter the NATS user and password to tap with");
+      return;
+    }
     stop();
     const ctl = new AbortController();
     abort.current = ctl;
@@ -71,17 +84,26 @@ export function TapView({ cluster }: Props) {
     setNote(null);
     setPhase("live");
     try {
-      await openTap(cluster, subject.trim(), type.trim(), account, ctl.signal, {
-        onMessage: (m) => {
-          if (pausedRef.current) return;
-          setMessages((prev) => [m, ...prev].slice(0, KEEP));
+      const login = custom ? { user: user.trim(), password } : null;
+      await openTap(
+        cluster,
+        subject.trim(),
+        type.trim(),
+        custom ? "" : account,
+        login,
+        ctl.signal,
+        {
+          onMessage: (m) => {
+            if (pausedRef.current) return;
+            setMessages((prev) => [m, ...prev].slice(0, KEEP));
+          },
+          onStats: setStats,
+          onEnd: (reason) =>
+            setNote(
+              reason === "max_duration" ? "the tap reached its time limit" : `ended: ${reason}`,
+            ),
         },
-        onStats: setStats,
-        onEnd: (reason) =>
-          setNote(
-            reason === "max_duration" ? "the tap reached its time limit" : `ended: ${reason}`,
-          ),
-      });
+      );
       if (!ctl.signal.aborted) setPhase("ended");
     } catch (e) {
       if (ctl.signal.aborted) return;
@@ -155,7 +177,31 @@ export function TapView({ cluster }: Props) {
               {a}
             </option>
           ))}
+          {cfg.custom_login ? <option value={CUSTOM}>other login…</option> : null}
         </select>
+        {account === CUSTOM ? (
+          <>
+            <input
+              aria-label="NATS user"
+              placeholder="NATS user"
+              autoComplete="off"
+              spellCheck={false}
+              value={user}
+              onChange={(e) => setUser(e.target.value)}
+              disabled={phase === "live"}
+            />
+            <input
+              aria-label="NATS password"
+              placeholder="password"
+              type="password"
+              autoComplete="new-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && void start()}
+              disabled={phase === "live"}
+            />
+          </>
+        ) : null}
         <input
           aria-label="protobuf type"
           placeholder="type (optional), e.g. backend:ride.Accept"
@@ -202,9 +248,15 @@ export function TapView({ cluster }: Props) {
           <div className="tap-account-note">
             Subscribing in account <code>{login.login_account}</code>: a tap sees only the messages
             of the account its login is in.
-            {accounts.length > 0
-              ? " Pick a tap account to see another account's messages."
+            {accounts.length > 0 || cfg.custom_login
+              ? " Pick a tap account or another login to see another account's messages."
               : " Add [[nats.tap_accounts]] to this cluster to tap another account."}
+          </div>
+        ) : null}
+        {account === CUSTOM ? (
+          <div className="tap-account-note">
+            The login is used for this tap only and is not stored. The tap sees the messages of the
+            account the login is in.
           </div>
         ) : null}
         {note ? <div className="tap-note">{note}</div> : null}

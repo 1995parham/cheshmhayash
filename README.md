@@ -182,6 +182,7 @@ max_rate = 20                # messages per second per browser; the rest are cou
 max_duration_seconds = 600   # a tap closes after this long
 max_taps = 10                # concurrent taps per dashboard process
 role = "admin"               # with auth on: "admin" (default) or "readonly"
+custom_login = false         # true lets people type a NATS user and password in the Tap tab
 ```
 
 A subscription sees only the messages of the account its login is in, and
@@ -195,6 +196,12 @@ name = "apps"                  # shown in the Tap tab
 user = "tap"                   # a user of the application account
 password = "..."               # or creds_file; none means anonymous
 ```
+
+With `custom_login = true`, the account list also has "other login…",
+where a person types a NATS user and password. The browser sends them in
+request headers, and the dashboard uses them for that one tap only and
+stores nothing. It is off by default, because it lets dashboard users try
+NATS logins.
 
 In the chart, the same settings are `tap.*`, and a cluster takes
 `tapAccounts` with an `existingSecret` each.
