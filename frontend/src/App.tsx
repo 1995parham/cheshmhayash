@@ -267,13 +267,9 @@ function TabList({ tab, onSelect }: { tab: Tab; onSelect: (t: Tab) => void }) {
     const move = TAB_KEYS[e.key];
     if (!move) return;
     e.preventDefault();
-    const t =
-      TABS[
-        move(
-          TABS.findIndex((x) => x.id === tab),
-          TABS.length,
-        )
-      ].id;
+    const i = TABS.findIndex((x) => x.id === tab);
+    const t = TABS[move(i, TABS.length)]?.id;
+    if (!t) return;
     onSelect(t);
     e.currentTarget.querySelector<HTMLButtonElement>(`#${tabId(t)}`)?.focus();
   }

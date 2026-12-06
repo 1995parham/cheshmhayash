@@ -21,7 +21,7 @@ export function JetStreamView({ cluster, refreshKey }: Props) {
   // Auto-focus the single-account case the first time the overview lands.
   useEffect(() => {
     if (overview && overview.accountList.length === 1 && focusedAccount === null) {
-      setFocusedAccount(overview.accountList[0]?.name);
+      setFocusedAccount(overview.accountList[0]?.name ?? null);
     }
   }, [overview, focusedAccount]);
 

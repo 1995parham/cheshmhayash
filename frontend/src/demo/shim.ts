@@ -186,8 +186,8 @@ function tap(q: URLSearchParams, signal: AbortSignal | null | undefined): Respon
       };
       timer = window.setInterval(() => {
         received++;
-        if (pool.length === 0) return;
         const t = pool[seq % pool.length];
+        if (!t) return;
         const payload = t.make(seq);
         const text = typeof payload === "string" ? payload : JSON.stringify(payload);
         const msg: TapMessage = {
@@ -498,6 +498,8 @@ async function route(url: URL, method: string, signal?: AbortSignal | null): Pro
     .split("/")
     .map(decodeURIComponent);
   const path = segs.join("/");
+  // /api/{admin,jsm,tap}/clusters/{cluster}/…
+  const cluster = segs[3] ?? "";
 
   if (path.startsWith("api/auth/")) return json({ message: "auth is off in the demo" }, 404);
   if (method !== "GET") return json({ message: READ_ONLY }, 403);
@@ -535,15 +537,15 @@ async function route(url: URL, method: string, signal?: AbortSignal | null): Pro
   }
   if (segs[1] === "tap" && segs[4] === "stream") return tap(url.searchParams, signal);
 
-  if (segs[1] === "jsm" && segs[4] === "health") return health(segs[3], url.searchParams);
+  if (segs[1] === "jsm" && segs[4] === "health") return health(cluster, url.searchParams);
 
   if (segs[1] === "jsm" && segs[4] === "history") {
     const rest = segs.slice(5);
-    if (rest.length === 0) return historyReport(segs[3]);
-    if (rest[0] === "servers") return historyServers(segs[3]);
-    if (rest[0] === "streams" && rest[1]) return historyStreams(segs[3], rest[1], url.searchParams);
+    if (rest.length === 0) return historyReport(cluster);
+    if (rest[0] === "servers") return historyServers(cluster);
+    if (rest[0] === "streams" && rest[1]) return historyStreams(cluster, rest[1], url.searchParams);
     if (rest[0] === "consumers" && rest[1])
-      return historyConsumers(segs[3], rest[1], url.searchParams);
+      return historyConsumers(cluster, rest[1], url.searchParams);
     return json({ message: "unknown history resource" }, 404);
   }
 
