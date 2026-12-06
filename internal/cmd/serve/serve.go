@@ -21,8 +21,10 @@ import (
 	"github.com/1995parham/cheshmhayash/internal/handler"
 	"github.com/1995parham/cheshmhayash/internal/history"
 	"github.com/1995parham/cheshmhayash/internal/httpserver"
+	"github.com/1995parham/cheshmhayash/internal/metrics"
 	"github.com/1995parham/cheshmhayash/internal/natsx"
 	"github.com/1995parham/cheshmhayash/internal/notify"
+	"github.com/1995parham/cheshmhayash/internal/version"
 )
 
 // Component is one part of the dashboard that --components can turn on.
@@ -128,17 +130,23 @@ func run(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return err
 	}
+	// Shutdown runs the defers in reverse: after httpserver.Run returns
+	// (the HTTP server has drained), the overview cache's refreshers are
+	// joined, then the notifier sends what it has queued, and only then
+	// are the NATS connections drained.
 	defer mgr.Close()
 
+	m := metrics.New(version.String())
+
 	if components[ComponentNotify] {
-		notifier, err := startNotifier(log, mgr, settings) //nolint:contextcheck // sends happen in NATS callbacks, each with its own timeout
+		notifier, err := startNotifier(ctx, log, mgr, settings, m)
 		if err != nil {
 			return err
 		}
 		defer notifier.Close()
 	}
 
-	opts := handler.Options{API: components[ComponentAPI]}
+	opts := handler.Options{API: components[ComponentAPI], Metrics: m}
 	if components[ComponentUI] {
 		opts.StaticDir = cmd.String("static-dir")
 	}
@@ -154,8 +162,10 @@ func run(ctx context.Context, cmd *cli.Command) error {
 		// are the refreshers started: the sink is read by the refresher
 		// goroutines on every tick, so it must be set before Start.
 		cache = newOverviewCache(log, mgr, period)
+		cache.SetMetrics(m)
 		opts.History = startHistory(log, settings.History, cache, period)
 		cache.Start(ctx)
+		defer cache.Stop()
 		log.Info("overview cache started", "period", period)
 		if opts.Tap, err = newTap(ctx, cmd, log, settings); err != nil {
 			return err
@@ -163,7 +173,8 @@ func run(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	// The listener always runs, also for a notify-only process, so that
-	// Kubernetes probes have /healthz to call.
+	// Kubernetes probes have /healthz and /readyz to call and Prometheus
+	// has /metrics to scrape.
 	srv := httpserver.New(settings.Server.Addr(), handler.Mux(mgr, cache, opts, log, authn))
 	log.Info("starting cheshmhayash",
 		"address", srv.Addr,
@@ -181,9 +192,16 @@ func selected(set map[Component]bool) []Component {
 
 // startNotifier subscribes the webhook notifier to the JetStream advisory
 // subjects on every configured cluster. An empty [[notify]] list gives a
-// notifier that does nothing.
-func startNotifier(log *slog.Logger, mgr *natsx.Manager, settings *config.Settings) (*notify.Manager, error) {
-	notifier, err := notify.New(log, notifyConfigs(settings.Notify))
+// notifier that does nothing. Close gives its queued sends a bounded time
+// to finish.
+func startNotifier(
+	ctx context.Context,
+	log *slog.Logger,
+	mgr *natsx.Manager,
+	settings *config.Settings,
+	m *metrics.Metrics,
+) (*notify.Manager, error) {
+	notifier, err := notify.New(ctx, log, notifyConfigs(settings.Notify), m)
 	if err != nil {
 		return nil, fmt.Errorf("notify init: %w", err)
 	}
