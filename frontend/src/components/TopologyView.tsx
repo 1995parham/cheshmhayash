@@ -1,6 +1,6 @@
 import clsx from "clsx";
 import { CircleDot, Crown, Filter, Minus } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { num } from "../fmt";
 import { useOverviewStream } from "../hooks/useOverviewStream";
@@ -20,8 +20,9 @@ interface Props {
 type Role = "leader" | "follower" | "stale" | "absent";
 
 interface RaftRow {
+  id: string; // unique row identity: the full account, stream and consumer names
   group: string; // raft_group identifier (if known)
-  label: string; // human label rendered in the first column
+  label: string; // human label rendered in the first column (may be shortened)
   account?: string; // for grouping/filter
   stream?: string; // for grouping/filter
   leader?: string; // server name of leader
@@ -38,16 +39,20 @@ interface ServerStats {
   consumerFollower: number;
 }
 
-// Selection is a persistent (click) highlight: one raft row by label, or
+// Selection is a persistent (click) highlight: one raft row by id, or
 // one server. Selecting a row highlights its leader and replicas; a
 // server highlights every stream that depends on it.
-type Selection = { kind: "row"; label: string } | { kind: "server"; name: string } | null;
+type Selection = { kind: "row"; id: string } | { kind: "server"; name: string } | null;
 
 export function TopologyView({ cluster, refreshKey }: Props) {
   const { overview, status, lastError, lastUpdate } = useOverviewStream(cluster, refreshKey);
   const [accountFilter, setAccountFilter] = useState<string>("");
   const [showConsumers, setShowConsumers] = useState(false);
   const [selection, setSelection] = useState<Selection>(null);
+
+  // A selection belongs to one cluster's topology.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: cluster is an intentional reset trigger.
+  useEffect(() => setSelection(null), [cluster]);
 
   // Derive the server ordering from the overview itself.
   const servers = useMemo<string[]>(() => {
@@ -84,21 +89,21 @@ export function TopologyView({ cluster, refreshKey }: Props) {
   // Flatten the matrix rows into the graph's GraphRaftGroup shape.
   const graphGroups: GraphRaftGroup[] = [
     {
-      id: "meta",
+      id: topology.metaRow.id,
       kind: "meta",
       leader: topology.metaRow.leader,
       members: Array.from(topology.metaRow.members.keys()),
       label: topology.metaRow.label,
     },
     ...filteredStreams.map<GraphRaftGroup>((r) => ({
-      id: `s/${r.label}`,
+      id: r.id,
       kind: "stream",
       leader: r.leader,
       members: Array.from(r.members.keys()),
       label: r.label,
     })),
     ...filteredConsumers.map<GraphRaftGroup>((r) => ({
-      id: `c/${r.label}`,
+      id: r.id,
       kind: "consumer",
       leader: r.leader,
       members: Array.from(r.members.keys()),
@@ -117,7 +122,13 @@ export function TopologyView({ cluster, refreshKey }: Props) {
         {accounts.length > 1 ? (
           <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
             <Filter size={12} className="muted" />
-            <select value={accountFilter} onChange={(e) => setAccountFilter(e.target.value)}>
+            <select
+              value={accountFilter}
+              onChange={(e) => {
+                setAccountFilter(e.target.value);
+                setSelection(null);
+              }}
+            >
               <option value="">all accounts</option>
               {accounts.map((a) => (
                 <option key={a} value={a}>
@@ -143,9 +154,9 @@ export function TopologyView({ cluster, refreshKey }: Props) {
         groups={graphGroups}
         metaLeader={overview.meta?.leader}
         selectedServer={selection?.kind === "server" ? selection.name : null}
-        selectedGroup={selection?.kind === "row" ? selection.label : null}
+        selectedGroup={selection?.kind === "row" ? selection.id : null}
         onSelectServer={(name) => setSelection(name ? { kind: "server", name } : null)}
-        onSelectGroup={(label) => setSelection(label ? { kind: "row", label } : null)}
+        onSelectGroup={(id) => setSelection(id ? { kind: "row", id } : null)}
       />
 
       <DistributionChart stats={topology.serverStats} servers={topology.servers} />
@@ -169,10 +180,8 @@ export function TopologyView({ cluster, refreshKey }: Props) {
         servers={topology.servers}
         rows={[topology.metaRow]}
         selection={selection}
-        onSelectRow={(label) =>
-          setSelection((s) =>
-            s?.kind === "row" && s.label === label ? null : { kind: "row", label },
-          )
+        onSelectRow={(id) =>
+          setSelection((s) => (s?.kind === "row" && s.id === id ? null : { kind: "row", id }))
         }
         onSelectServer={(name) =>
           setSelection((s) =>
@@ -191,10 +200,8 @@ export function TopologyView({ cluster, refreshKey }: Props) {
         servers={topology.servers}
         rows={filteredStreams}
         selection={selection}
-        onSelectRow={(label) =>
-          setSelection((s) =>
-            s?.kind === "row" && s.label === label ? null : { kind: "row", label },
-          )
+        onSelectRow={(id) =>
+          setSelection((s) => (s?.kind === "row" && s.id === id ? null : { kind: "row", id }))
         }
         onSelectServer={(name) =>
           setSelection((s) =>
@@ -218,10 +225,8 @@ export function TopologyView({ cluster, refreshKey }: Props) {
         servers={topology.servers}
         rows={showConsumers ? filteredConsumers : filteredConsumers.slice(0, 30)}
         selection={selection}
-        onSelectRow={(label) =>
-          setSelection((s) =>
-            s?.kind === "row" && s.label === label ? null : { kind: "row", label },
-          )
+        onSelectRow={(id) =>
+          setSelection((s) => (s?.kind === "row" && s.id === id ? null : { kind: "row", id }))
         }
         onSelectServer={(name) =>
           setSelection((s) =>
@@ -279,6 +284,7 @@ function buildTopology(
   const metaMembers = new Map<string, { current: boolean }>();
   for (const s of allServers) metaMembers.set(s, { current: true });
   const metaRow: RaftRow = {
+    id: "meta",
     group: "_meta_",
     label: "meta (_meta_)",
     leader: metaLeader,
@@ -292,6 +298,7 @@ function buildTopology(
     for (const s of a.streams) {
       const sMembers = membersOf(s);
       streamRows.push({
+        id: `s/${a.name}/${s.name}`,
         group: s.cluster?.raft_group ?? s.name,
         label: `${a.name}/${s.name}`,
         account: a.name,
@@ -300,9 +307,11 @@ function buildTopology(
         members: sMembers,
       });
       for (const c of s.consumers) {
+        const consumer = c.config?.durable_name ?? c.config?.name ?? c.name ?? "";
         consumerRows.push({
+          id: `c/${a.name}/${s.name}/${consumer}`,
           group: c.name ?? "?",
-          label: `${a.name}/${s.name} → ${shorten(c.config?.durable_name ?? c.config?.name ?? c.name ?? "")}`,
+          label: `${a.name}/${s.name} → ${shorten(consumer)}`,
           account: a.name,
           stream: s.name,
           leader: c.cluster?.leader,
@@ -503,11 +512,11 @@ function SelectionHint({
 
   let text = "";
   if (selection.kind === "row") {
-    const r = rows.find((x) => x.label === selection.label);
-    if (!r) return null;
-    text =
-      `selected ${r.label} — leader ${r.leader ?? "none"} · replicas ` +
-      `${[...r.members.keys()].join(", ")}`;
+    const r = rows.find((x) => x.id === selection.id);
+    text = r
+      ? `selected ${r.label} — leader ${r.leader ?? "none"} · replicas ` +
+        `${[...r.members.keys()].join(", ")}`
+      : "the selected raft group is no longer in the overview";
   } else {
     const inRows = (list: RaftRow[]) => list.filter((r) => r.members.has(selection.name));
     const streams = inRows(streamRows);
@@ -540,11 +549,11 @@ function Heatmap({
   servers: string[];
   rows: RaftRow[];
   selection: Selection;
-  onSelectRow: (label: string) => void;
+  onSelectRow: (id: string) => void;
   onSelectServer: (name: string) => void;
 }) {
   if (rows.length === 0) return <div className="muted">no raft groups</div>;
-  const selectedRow = selection?.kind === "row" ? selection.label : null;
+  const selectedRow = selection?.kind === "row" ? selection.id : null;
   const selectedServer = selection?.kind === "server" ? selection.name : null;
   return (
     <div className="topology-matrix-wrap">
@@ -568,14 +577,14 @@ function Heatmap({
         <tbody>
           {rows.map((r) => {
             const dimmed = selectedServer !== null && !r.members.has(selectedServer);
-            const sel = selectedRow === r.label;
+            const sel = selectedRow === r.id;
             return (
-              <tr key={r.group + r.label} className={clsx(sel && "row-sel", dimmed && "row-dim")}>
+              <tr key={r.id} className={clsx(sel && "row-sel", dimmed && "row-dim")}>
                 <td
                   className="raft-label"
                   title={`${r.label} — click to highlight its leader and replicas`}
                 >
-                  <button className="link-btn mono" onClick={() => onSelectRow(r.label)}>
+                  <button className="link-btn mono" onClick={() => onSelectRow(r.id)}>
                     {r.label}
                   </button>
                 </td>
