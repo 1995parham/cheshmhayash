@@ -484,6 +484,18 @@ mcp:
   write: false
 ```
 
+`values.schema.json` checks the types of the values, so a typo such as
+`tap.role: root` fails at `helm install`. Pin the image by digest with
+`image.digest: sha256:…` (it wins over `image.tag`). Release images and
+charts are cosign-signed (keyless, from the release workflow), and each
+pushed image digest is scanned with Grype before it is signed:
+
+```sh
+cosign verify ghcr.io/1995parham/cheshmhayash:latest \
+  --certificate-identity-regexp '^https://github.com/1995parham/cheshmhayash/' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
 ## Development
 
 ```sh
@@ -497,6 +509,9 @@ cd frontend
 npm run ci          # biome lint + format check
 npm run typecheck
 npm run build
+
+# browser e2e (CI runs it too) — embedded NATS + built SPA + Playwright
+go test -tags e2e ./test/e2e
 ```
 
 A `docker-compose.yml` is included for spinning up a local NATS server

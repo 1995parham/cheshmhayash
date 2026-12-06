@@ -1,0 +1,133 @@
+# Typical production overrides that CI renders with `helm template` to check
+# the templates and values.schema.json together. Not shipped in the package.
+image:
+  digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+clusters:
+  - name: prod
+    url: nats://nats.nats.svc.cluster.local:4222
+    requestTimeoutMs: 5000
+    discoveryTimeoutMs: 1500
+    auth:
+      existingSecret:
+        name: nats-sys-creds
+        userKey: user
+        passwordKey: password
+    tapAccounts:
+      - name: apps
+        existingSecret:
+          name: nats-app-creds
+      - name: anon
+  - name: edge
+    url: nats://edge:4222
+    auth:
+      credsFileSecret:
+        name: nats-edge
+        key: sys.creds
+  - name: lab
+    url: nats://lab:4222
+    auth:
+      userPassword:
+        user: admin
+        password: changeme
+notify:
+  - provider: mattermost
+    urlSecret:
+      name: cheshmhayash-notify
+      key: url
+    channel: "#nats-events"
+auth:
+  enabled: true
+  oidc:
+    issuer: https://idp.example.com/realms/x
+    clientId: cheshmhayash
+    redirectUrl: https://panel.example.com/api/auth/callback
+    existingClientSecret:
+      name: cheshmhayash-oidc
+      key: client_secret
+  access:
+    allowedDomains: [example.com]
+    admin:
+      allowedGroups: [nats-admins]
+  session:
+    existingSecret:
+      name: cheshmhayash-session
+      key: session_secret
+  mcpKeys:
+    - name: ci-bot
+      existingSecret:
+        name: cheshmhayash-mcp
+        key: ci-bot
+    - name: inline
+      value: replace-me
+  mcpOauth:
+    enabled: true
+    resource: https://panel.example.com/mcp
+tap:
+  enabled: true
+  allow: ["orders.>"]
+  maxRate: 50
+  role: readonly
+  customLogin: true
+mcp:
+  enabled: true
+  replicaCount: 2
+  write: true
+schemas:
+  configMap: nats-schemas
+bot:
+  enabled: true
+  signingKey: ci-only
+  natsContexts:
+    fromEnv:
+      enabled: true
+      contexts:
+        - name: prod-a
+          url: nats://nats:4222
+          secret:
+            name: nats-admin
+            userKey: u
+            passwordKey: p
+  schedules:
+    - name: daily
+      cron: "0 3 * * *"
+      context: prod-a
+      minPending: 10000
+      minIdle: 24h
+    - name: ghost-peers
+      cron: "0 7 * * *"
+      kind: peer-check
+      context: prod-a
+  notify: ["stdout://"]
+  owners:
+    - name: rides-team
+      streams: [rides]
+  protect:
+    metadataKeys: [app.kubernetes.io/managed-by]
+  mattermost:
+    enabled: true
+    server: https://chat.example.com
+    team: t
+    channel: c
+    existingTokenSecret:
+      name: mm
+      key: token
+  metrics:
+    serviceMonitor:
+      enabled: true
+ingress:
+  enabled: true
+  hosts:
+    - host: panel.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: panel-tls
+      hosts: [panel.example.com]
+autoscaling:
+  enabled: true
+  targetMemoryUtilizationPercentage: 80
+networkPolicy:
+  enabled: true
+  egress:
+    natsCidrs: [10.0.0.0/8]

@@ -1,0 +1,29 @@
+# Keep the build context small and free of secrets. The Dockerfile needs
+# only go.mod/go.sum, cmd/, internal/ and frontend/ (sources + lockfile):
+# the frontend stage runs `npm ci` + `npm run build` itself, so local
+# node_modules and dist folders are never copied in.
+
+# VCS and local agent tooling (.claude holds other git worktrees)
+.git
+.github
+.claude
+.codex
+graphify-out
+
+# Dependencies and build output
+**/node_modules
+frontend/dist
+frontend/dist-*
+frontend/.vite
+bin
+dist
+
+# Operator-local config and secrets
+settings.toml
+**/.env*
+**/*.local
+
+# Docs site and test output
+site
+**/test-results
+**/playwright-report

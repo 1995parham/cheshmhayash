@@ -32,7 +32,13 @@ docker run --rm -p 1378:1378 \
   ghcr.io/1995parham/cheshmhayash
 ```
 
-Releases are signed with cosign (keyless), and the image carries an SBOM and provenance.
+Releases are signed with cosign (keyless), and the image carries an SBOM and provenance. Before an image is signed, the release workflow scans its digest with Grype and stops on a CRITICAL vulnerability that has a fix; the results go to the repository's code scanning. To check a signature:
+
+```sh
+cosign verify ghcr.io/1995parham/cheshmhayash:latest \
+  --certificate-identity-regexp '^https://github.com/1995parham/cheshmhayash/' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
 
 ## Helm
 
@@ -41,6 +47,8 @@ The chart is `oci://ghcr.io/1995parham/cheshmhayash-chart`. Its version moves wi
 ```sh
 helm install panel oci://ghcr.io/1995parham/cheshmhayash-chart -f my-values.yaml
 ```
+
+The chart's OCI artifact is cosign-signed in the same way. The chart ships a `values.schema.json`, so a value of the wrong type or an unknown component fails at `helm install` or `helm template`.
 
 ### Clusters
 
@@ -70,6 +78,8 @@ clusters:
 
 | Value | Default | Meaning |
 | --- | --- | --- |
+| `image.tag` | the chart's `appVersion` | Image tag. |
+| `image.digest` | | Pin the image by digest (`sha256:…`); it renders as `repository@digest` and wins over `image.tag`. |
 | `replicaCount` | `2` | Dashboard replicas. |
 | `components` | `[api, ui, notify]` | Passed as `--components`. |
 | `notify` | `[]` | Webhook entries: `provider` (`slack`, `mattermost`, `matrix`), and `url` or `urlSecret`. |

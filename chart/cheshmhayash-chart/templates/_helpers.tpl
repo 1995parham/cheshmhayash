@@ -188,11 +188,16 @@ ServiceAccount name in use.
 {{- end }}
 
 {{/*
-Container image reference (`repo:tag`). Tag falls back to .Chart.AppVersion.
+Container image reference: `repo@digest` when image.digest is set, else
+`repo:tag` with the tag falling back to .Chart.AppVersion.
 */}}
 {{- define "cheshmhayash-chart.image" -}}
+{{- if .Values.image.digest -}}
+{{- printf "%s@%s" .Values.image.repository .Values.image.digest -}}
+{{- else -}}
 {{- $tag := .Values.image.tag | default .Chart.AppVersion -}}
-{{- printf "%s:%s" .Values.image.repository $tag -}}
+{{- printf "%s:%s" .Values.image.repository (toString $tag) -}}
+{{- end -}}
 {{- end }}
 
 {{/*

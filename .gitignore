@@ -28,3 +28,5 @@ vendor/
 /.codex/
 /graphify-out/
 /frontend/test-results/
+/frontend/e2e/test-results/
+/frontend/e2e/playwright-report/
