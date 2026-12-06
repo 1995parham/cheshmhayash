@@ -13,6 +13,7 @@ import (
 
 	"github.com/1995parham/cheshmhayash/internal/auth"
 	"github.com/1995parham/cheshmhayash/internal/history"
+	"github.com/1995parham/cheshmhayash/internal/metrics"
 	"github.com/1995parham/cheshmhayash/internal/natsx"
 	"github.com/1995parham/cheshmhayash/internal/version"
 )
@@ -33,11 +34,14 @@ type Options struct {
 	// history under /api/jsm/clusters/{c}/history. When nil those routes
 	// answer 503 ("disabled") instead of falling through to the SPA.
 	History *history.Store
+	// Metrics, when non-nil, is served at /metrics and records the SSE
+	// streams and taps. When nil, /metrics answers 404.
+	Metrics *metrics.Metrics
 }
 
-// Mux returns a ServeMux with /healthz and the parts that opts selects:
-// the /api routes and the static-file SPA fallback at /. The HTTP MCP
-// transport is served by `cheshmhayash mcp --http`; see MCPMux.
+// Mux returns a ServeMux with /healthz, /readyz, /metrics and the parts
+// that opts selects: the /api routes and the static-file SPA fallback at
+// /. The HTTP MCP transport is served by `cheshmhayash mcp --http`; see MCPMux.
 //
 // cache is optional; when nil, /api/jsm/.../overview falls back to a
 // live NATS call on every request and /overview/stream returns 503.
@@ -57,12 +61,16 @@ func Mux(
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
+	// /readyz and /metrics, like /healthz, are outside /api/ and so public
+	// when auth is on (auth.isPublic): probes and scrapers carry no session.
+	mux.HandleFunc("GET /readyz", readyz(mgr, cache))
+	mux.Handle("GET /metrics", opts.Metrics.Handler())
 
 	if opts.API {
 		admin := admin{mgr: mgr, log: logger}
 		admin.register(mux)
 
-		jsm := jsm{mgr: mgr, cache: cache, hist: opts.History, log: logger}
+		jsm := jsm{mgr: mgr, cache: cache, hist: opts.History, metrics: opts.Metrics, log: logger}
 		jsm.register(mux)
 
 		// /api/version is intentionally public (see auth.isPublic) so the SPA
@@ -72,7 +80,7 @@ func Mux(
 		})
 
 		if opts.Tap != nil {
-			tap := &tapHandler{mgr: mgr, cfg: opts.Tap, log: logger}
+			tap := &tapHandler{mgr: mgr, cfg: opts.Tap, metrics: opts.Metrics, log: logger}
 			tap.register(mux)
 		}
 
@@ -233,18 +241,21 @@ func cors(next http.Handler) http.Handler {
 	})
 }
 
-// requestLog emits one slog line per request. Probe hits on /healthz go
-// out at Debug rather than Info: at the chart's 5s probe period they add
-// up to tens of thousands of lines a day, and container logs count
-// against a pod's ephemeral-storage limit, which is enough to get a pod
-// evicted within a few weeks on a tight LimitRange. LOG_LEVEL=debug
-// brings them back.
+// quietPaths are probe and scrape paths that requestLog logs at Debug.
+var quietPaths = map[string]bool{"/healthz": true, "/readyz": true, "/metrics": true}
+
+// requestLog emits one slog line per request. Probe and scrape hits
+// (quietPaths) go out at Debug rather than Info: at the chart's 5s probe
+// period they add up to tens of thousands of lines a day, and container
+// logs count against a pod's ephemeral-storage limit, which is enough to
+// get a pod evicted within a few weeks on a tight LimitRange.
+// LOG_LEVEL=debug brings them back.
 func requestLog(log *slog.Logger, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rw := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rw, r)
 		level := slog.LevelInfo
-		if r.URL.Path == "/healthz" {
+		if quietPaths[r.URL.Path] {
 			level = slog.LevelDebug
 		}
 		log.Log(r.Context(), level, "http",
