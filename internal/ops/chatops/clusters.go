@@ -31,17 +31,13 @@ func clusters(ctx context.Context) string {
 
 	var wg sync.WaitGroup
 	for i, info := range infos {
-		wg.Add(1)
-
-		go func(i int, name string) {
-			defer wg.Done()
-
-			if err := natsctx.Probe(ctx, name); err != nil {
+		wg.Go(func() {
+			if err := natsctx.Probe(ctx, info.Name); err != nil {
 				results[i] = probeResult{ok: false, err: err.Error()}
 			} else {
 				results[i] = probeResult{ok: true}
 			}
-		}(i, info.Name)
+		})
 	}
 
 	wg.Wait()

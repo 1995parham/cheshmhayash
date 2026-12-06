@@ -70,7 +70,7 @@ func ownerCommand() *cli.Command {
 			scanCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 			defer cancel()
 
-			conns, unreachable := connectAll(names)
+			conns, unreachable := connectAll(scanCtx, names)
 			for _, nc := range conns {
 				defer nc.Close()
 			}
@@ -113,14 +113,14 @@ func contextNames(explicit []string) ([]string, error) {
 
 // connectAll dials each context, returning the live connections and the names
 // it could not reach (so the resolution can proceed on a best-effort basis).
-func connectAll(names []string) ([]*natsctx.Conn, []string) {
+func connectAll(ctx context.Context, names []string) ([]*natsctx.Conn, []string) {
 	var (
 		conns       []*natsctx.Conn
 		unreachable []string
 	)
 
 	for _, name := range names {
-		nc, err := natsctx.Connect(name)
+		nc, err := natsctx.Connect(ctx, name)
 		if err != nil {
 			unreachable = append(unreachable, name)
 

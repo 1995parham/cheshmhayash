@@ -80,16 +80,16 @@ type Row struct {
 // (if peer is non-nil) annotates each row with the peer-cluster status of the
 // same (stream, consumer) pair.
 func Scan(ctx context.Context, nc, peer *natsctx.Conn, opts Options) ([]Row, error) {
-	mgr, err := jsm.New(nc.Conn)
+	mgr, err := nc.Manager()
 	if err != nil {
-		return nil, fmt.Errorf("jsm.New: %w", err)
+		return nil, err
 	}
 
 	var peerMgr *jsm.Manager
 	if peer != nil {
-		peerMgr, err = jsm.New(peer.Conn)
+		peerMgr, err = peer.Manager()
 		if err != nil {
-			return nil, fmt.Errorf("jsm.New(peer): %w", err)
+			return nil, fmt.Errorf("peer: %w", err)
 		}
 	}
 

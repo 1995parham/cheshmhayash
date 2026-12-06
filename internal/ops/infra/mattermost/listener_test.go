@@ -3,7 +3,32 @@ package mattermost
 import (
 	"reflect"
 	"testing"
+	"time"
 )
+
+// The backoff grows while sessions keep failing fast, and a healthy session
+// starts the next reconnect from the floor again instead of from the
+// ceiling an earlier outage reached.
+func TestBackoff(t *testing.T) {
+	t.Parallel()
+
+	b := backoffFloor
+	for range 10 {
+		b = nextBackoff(b)
+	}
+
+	if b != backoffCeiling {
+		t.Fatalf("backoff after 10 failures = %s, want ceiling %s", b, backoffCeiling)
+	}
+
+	if got := resetBackoff(b, time.Second); got != backoffCeiling {
+		t.Errorf("short session reset backoff to %s, want it kept at %s", got, backoffCeiling)
+	}
+
+	if got := resetBackoff(b, healthySession); got != backoffFloor {
+		t.Errorf("healthy session left backoff at %s, want floor %s", got, backoffFloor)
+	}
+}
 
 func TestMatchTrigger(t *testing.T) {
 	t.Parallel()

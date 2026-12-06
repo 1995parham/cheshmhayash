@@ -13,7 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -69,7 +69,7 @@ func (c Config) Validate() error {
 type Listener struct {
 	cfg  Config
 	deps chatops.Deps
-	log  *log.Logger
+	log  *slog.Logger
 }
 
 // session holds the per-WebSocket-life state: the REST client + the
@@ -90,14 +90,22 @@ const (
 	// server is in a long outage.
 	backoffFloor   = 2 * time.Second
 	backoffCeiling = 60 * time.Second
+	// healthySession is how long a session must last to count as healthy:
+	// after one, the next reconnect starts again from backoffFloor instead
+	// of carrying the backoff of an outage that has ended.
+	healthySession = time.Minute
 )
 
 // New constructs a Listener. Pure: validates config, allocates nothing
 // network-bound. The actual REST handshake runs inside Run so a
 // Mattermost API failure at boot is recoverable.
-func New(cfg Config, deps chatops.Deps, logger *log.Logger) (*Listener, error) {
+func New(cfg Config, deps chatops.Deps, logger *slog.Logger) (*Listener, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
+	}
+
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
 	}
 
 	return &Listener{cfg: cfg, deps: deps, log: logger}, nil
@@ -105,7 +113,8 @@ func New(cfg Config, deps chatops.Deps, logger *log.Logger) (*Listener, error) {
 
 // Run blocks until ctx is canceled, reconnecting on every REST or
 // WebSocket failure with exponential backoff. Each iteration is one
-// "session": resolve IDs, open WS, pump events until the WS dies.
+// "session": resolve IDs, open WS, pump events until the WS dies. A
+// session that lasted healthySession resets the backoff.
 //
 // Run never returns a non-nil error — failures are logged inline and
 // retried forever. Returning nil on ctx.Done() lets callers drop the
@@ -118,16 +127,21 @@ func (l *Listener) Run(ctx context.Context) error {
 			return nil //nolint:nilerr // ctx cancellation is normal shutdown, not a Run error
 		}
 
+		started := time.Now()
 		err := l.session(ctx)
+		lasted := time.Since(started)
+
 		switch {
 		case err == nil:
 			// Clean shutdown via ctx — exit immediately, no backoff.
 			return nil
 		case ctx.Err() != nil:
 			return nil //nolint:nilerr // shutdown wins over a stale session error
-		default:
-			l.log.Printf("mattermost: session ended: %v (reconnecting in %s)", err, backoff)
 		}
+
+		backoff = resetBackoff(backoff, lasted)
+		l.log.Warn("mattermost: session ended, reconnecting",
+			"error", err, "lasted", lasted.Truncate(time.Second), "retry_in", backoff)
 
 		select {
 		case <-ctx.Done():
@@ -135,11 +149,23 @@ func (l *Listener) Run(ctx context.Context) error {
 		case <-time.After(backoff):
 		}
 
-		backoff *= 2
-		if backoff > backoffCeiling {
-			backoff = backoffCeiling
-		}
+		backoff = nextBackoff(backoff)
 	}
+}
+
+// resetBackoff returns backoffFloor when the session that just ended was
+// healthy (it lasted healthySession), else the current backoff.
+func resetBackoff(current, lasted time.Duration) time.Duration {
+	if lasted >= healthySession {
+		return backoffFloor
+	}
+
+	return current
+}
+
+// nextBackoff doubles the backoff up to backoffCeiling.
+func nextBackoff(current time.Duration) time.Duration {
+	return min(current*2, backoffCeiling)
 }
 
 // session is one REST handshake + one WebSocket lifetime. Errors from
@@ -161,7 +187,7 @@ func (l *Listener) session(ctx context.Context) error {
 	wsc.Listen()
 	defer wsc.Close()
 
-	l.log.Printf("mattermost: websocket listening on %s", wsURL)
+	l.log.Info("mattermost: websocket listening", "url", wsURL)
 
 	for {
 		select {
@@ -201,8 +227,8 @@ func (l *Listener) handshake(ctx context.Context) (*session, error) {
 		return nil, fmt.Errorf("get_channel_by_name(%s/%s): %w", l.cfg.Team, l.cfg.Channel, err)
 	}
 
-	l.log.Printf("mattermost: connected as %s (user_id=%s) team=%s channel=%s",
-		me.Username, me.Id, team.Name, channel.Name)
+	l.log.Info("mattermost: connected",
+		"user", me.Username, "user_id", me.Id, "team", team.Name, "channel", channel.Name)
 
 	return &session{
 		rest:      rest,
@@ -292,6 +318,6 @@ func (l *Listener) reply(ctx context.Context, s *session, rootID, text string) {
 	}
 
 	if _, _, err := s.rest.CreatePost(ctx, out); err != nil {
-		l.log.Printf("mattermost: reply failed: %v", err)
+		l.log.Error("mattermost: reply failed", "error", err)
 	}
 }

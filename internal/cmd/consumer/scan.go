@@ -114,7 +114,7 @@ func scanCommand() *cli.Command {
 			scanCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 			defer cancel()
 
-			nc, err := natsctx.Connect(ctxName)
+			nc, err := natsctx.Connect(ctx, ctxName)
 			if err != nil {
 				return fmt.Errorf("connect %s: %w", ctxName, err)
 			}
@@ -122,7 +122,7 @@ func scanCommand() *cli.Command {
 
 			var peer *natsctx.Conn
 			if peerName != "" {
-				peer, err = natsctx.Connect(peerName)
+				peer, err = natsctx.Connect(ctx, peerName)
 				if err != nil {
 					return fmt.Errorf("connect peer %s: %w", peerName, err)
 				}
@@ -199,9 +199,10 @@ func deleteStale(
 	}
 
 	result, err := cleanup.Apply(ctx, m, cleanup.Options{
-		Connect: cliConnector,
-		DryRun:  dryRun,
-		Protect: guard,
+		Connect:   cliConnector(ctx),
+		APIPrefix: natsctx.APIPrefix,
+		DryRun:    dryRun,
+		Protect:   guard,
 	})
 	for _, ev := range result.Events {
 		logEvent(ev)

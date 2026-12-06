@@ -735,6 +735,11 @@ bot:
   # apply, a consumer that is active on `peerContext` is kept, and the run is
   # announced to the notify sinks afterwards. `autoDelete: false` turns the
   # schedule back into the manifest and approval flow.
+  #
+  # A schedule whose previous run is still going when its next tick comes
+  # skips that tick. Cron specs are read in `timezone` (an IANA name such as
+  # Asia/Tehran); empty means UTC.
+  timezone: ""
   schedules: []
   # - name: daily
   #   cron: "0 3 * * *"

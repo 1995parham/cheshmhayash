@@ -61,9 +61,10 @@ func applyCommand() *cli.Command {
 			}
 
 			result, err := cleanup.Apply(ctx, m, cleanup.Options{
-				Connect: cliConnector,
-				DryRun:  cmd.Bool("dry-run"),
-				Protect: guard,
+				Connect:   cliConnector(ctx),
+				APIPrefix: natsctx.APIPrefix,
+				DryRun:    cmd.Bool("dry-run"),
+				Protect:   guard,
 			})
 			for _, ev := range result.Events {
 				logEvent(ev)
@@ -88,13 +89,17 @@ func protectorFrom(configPath string) (*protect.Protector, error) {
 	return protect.New(cfg.Protect)
 }
 
-func cliConnector(cluster string) (*nats.Conn, func(), error) {
-	nc, err := natsctx.Connect(cluster)
-	if err != nil {
-		return nil, nil, fmt.Errorf("connect %s: %w", cluster, err)
-	}
+// cliConnector returns the cleanup.Connector for the CLI: it dials each
+// cluster through its natscli context, bounded by ctx.
+func cliConnector(ctx context.Context) cleanup.Connector {
+	return func(cluster string) (*nats.Conn, func(), error) {
+		nc, err := natsctx.Connect(ctx, cluster)
+		if err != nil {
+			return nil, nil, fmt.Errorf("connect %s: %w", cluster, err)
+		}
 
-	return nc.Conn, nc.Close, nil
+		return nc.Conn, nc.Close, nil
+	}
 }
 
 func logEvent(ev cleanup.Event) {

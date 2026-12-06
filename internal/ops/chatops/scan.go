@@ -36,7 +36,7 @@ func scan(parent context.Context, deps Deps, ctxName, streamFilter string) strin
 	ctx, cancel := context.WithTimeout(parent, scanChatTimeout)
 	defer cancel()
 
-	nc, err := natsctx.Connect(ctxName)
+	nc, err := natsctx.Connect(ctx, ctxName)
 	if err != nil {
 		return fmt.Sprintf("connect `%s`: %v", ctxName, err)
 	}

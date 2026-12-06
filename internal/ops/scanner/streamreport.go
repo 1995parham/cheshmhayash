@@ -1,12 +1,13 @@
 package scanner
 
 import (
+	"cmp"
 	"context"
 	"fmt"
-	"sort"
+	"slices"
+	"strings"
 	"time"
 
-	"github.com/nats-io/jsm.go"
 	"github.com/nats-io/jsm.go/api"
 
 	"github.com/1995parham/cheshmhayash/internal/ops/infra/natsctx"
@@ -42,9 +43,9 @@ type ServerLoad struct {
 // and reports each one's configuration, size, and placement. A stream that
 // fails to load is skipped rather than failing the whole report.
 func ReportStreams(ctx context.Context, nc *natsctx.Conn, stream string) ([]StreamReportRow, error) {
-	mgr, err := jsm.New(nc.Conn)
+	mgr, err := nc.Manager()
 	if err != nil {
-		return nil, fmt.Errorf("jsm.New: %w", err)
+		return nil, err
 	}
 
 	names, err := mgr.StreamNames(nil)
@@ -160,16 +161,12 @@ func PlacementSkew(rows []StreamReportRow) []ServerLoad {
 		out = append(out, ServerLoad{Server: server, Leads: l.leads, Replicas: l.replicas})
 	}
 
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Leads != out[j].Leads {
-			return out[i].Leads > out[j].Leads
-		}
-
-		if out[i].Replicas != out[j].Replicas {
-			return out[i].Replicas > out[j].Replicas
-		}
-
-		return out[i].Server < out[j].Server
+	slices.SortFunc(out, func(a, b ServerLoad) int {
+		return cmp.Or(
+			cmp.Compare(b.Leads, a.Leads),
+			cmp.Compare(b.Replicas, a.Replicas),
+			strings.Compare(a.Server, b.Server),
+		)
 	})
 
 	return out

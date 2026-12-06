@@ -18,14 +18,14 @@ import (
 // With an empty subject we look up the stream's LastSeq and fetch by
 // sequence; with a non-empty subject we use the per-subject variant,
 // which is the only way to ask "last for this subject" without scanning.
-func streamLast(_ context.Context, ctxName, name, subject string) string {
-	nc, err := natsctx.Connect(ctxName)
+func streamLast(ctx context.Context, ctxName, name, subject string) string {
+	nc, err := natsctx.Connect(ctx, ctxName)
 	if err != nil {
 		return fmt.Sprintf("connect %s: %v", ctxName, err)
 	}
 	defer nc.Close()
 
-	mgr, err := jsm.New(nc.Conn)
+	mgr, err := nc.Manager()
 	if err != nil {
 		return fmt.Sprintf("jsm: %v", err)
 	}

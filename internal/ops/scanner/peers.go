@@ -1,11 +1,12 @@
 package scanner
 
 import (
+	"cmp"
 	"context"
 	"fmt"
-	"sort"
+	"slices"
+	"strings"
 
-	"github.com/nats-io/jsm.go"
 	"github.com/nats-io/jsm.go/api"
 
 	"github.com/1995parham/cheshmhayash/internal/ops/infra/natsctx"
@@ -57,9 +58,9 @@ const maxPeerSamples = 5
 // nothing). A group that can't be loaded — e.g. an R1 asset with no cluster
 // info — is skipped rather than failing the whole check.
 func CheckPeers(ctx context.Context, nc *natsctx.Conn) ([]PeerRow, error) {
-	mgr, err := jsm.New(nc.Conn)
+	mgr, err := nc.Manager()
 	if err != nil {
-		return nil, fmt.Errorf("jsm.New: %w", err)
+		return nil, err
 	}
 
 	streamNames, err := mgr.StreamNames(nil)
@@ -182,15 +183,28 @@ func AggregatePeers(cluster string, groups []RaftGroup) []PeerRow {
 		})
 	}
 
-	sort.Slice(rows, func(i, j int) bool {
-		if (rows[i].Health == PeerGhost) != (rows[j].Health == PeerGhost) {
-			return rows[i].Health == PeerGhost
-		}
-
-		return rows[i].Peer < rows[j].Peer
+	// Ghosts first, then by peer name.
+	slices.SortFunc(rows, func(a, b PeerRow) int {
+		return cmp.Or(
+			compareFirst(a.Health == PeerGhost, b.Health == PeerGhost),
+			strings.Compare(a.Peer, b.Peer),
+		)
 	})
 
 	return rows
+}
+
+// compareFirst orders the true side of a flag before the false side, for
+// use inside a slices.SortFunc comparison.
+func compareFirst(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return -1
+	default:
+		return 1
+	}
 }
 
 // GhostPeers returns, in a fresh slice, only the rows classified GHOST.
