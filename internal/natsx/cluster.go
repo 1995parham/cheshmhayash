@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -40,15 +42,17 @@ func (c *Cluster) RequestTimeout() time.Duration { return c.requestTimeout }
 // DiscoveryTimeout is the multi-responder discovery deadline for this cluster.
 func (c *Cluster) DiscoveryTimeout() time.Duration { return c.discoveryTimeout }
 
-// Connect dials a NATS server using the supplied config.
+// Connect dials a NATS server using the supplied config. The dial
+// itself does not block on the server: RetryOnFailedConnect keeps trying
+// in the background, so nats.go takes no context here. Connect only
+// refuses to start when ctx is already done.
 func Connect(ctx context.Context, cfg config.NATS) (*Cluster, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("connect %s: %w", cfg.URL, err)
+	}
 	opts := append(dialOptions("cheshmhayash/"+cfg.Name, cfg.Name, cfg.RequestTimeout(), cfg.CredsFile, cfg.User, cfg.Password),
 		nats.RetryOnFailedConnect(true))
 
-	// Honor the caller's context for the initial dial via a dial timeout
-	// derived from the deadline (if any). nats.go does not yet take a
-	// Context for Connect.
-	_ = ctx
 	nc, err := nats.Connect(cfg.URL, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("connect %s: %w", cfg.URL, err)
@@ -118,24 +122,19 @@ func NewManager(ctx context.Context, cfgs []config.NATS) (*Manager, error) {
 // Get returns the cluster by name, or nil if not configured.
 func (m *Manager) Get(name string) *Cluster { return m.clusters[name] }
 
-// Names returns configured cluster names in non-deterministic order.
+// Names returns the configured cluster names, sorted.
 func (m *Manager) Names() []string {
-	out := make([]string, 0, len(m.clusters))
-	for n := range m.clusters {
-		out = append(out, n)
-	}
-	return out
+	return slices.Sorted(maps.Keys(m.clusters))
 }
 
-// Close drains every connection. Concurrent-safe; pkg-init style.
+// Close drains every connection in parallel and waits for all of them.
 func (m *Manager) Close() {
 	if m == nil {
 		return
 	}
 	var wg sync.WaitGroup
 	for _, c := range m.clusters {
-		wg.Add(1)
-		go func(c *Cluster) { defer wg.Done(); c.Close() }(c)
+		wg.Go(c.Close)
 	}
 	wg.Wait()
 }
@@ -147,11 +146,14 @@ var ErrEmptyReply = errors.New("no replies within window")
 
 // requestJSON performs a single NATS request and parses the reply as JSON.
 // The reply payload is returned as json.RawMessage so handlers can stream
-// it back verbatim without re-marshalling.
-func (c *Cluster) requestJSON(subject string, payload []byte) (json.RawMessage, error) {
-	msg, err := c.nc.Request(subject, payload, c.requestTimeout)
+// it back verbatim without re-marshalling. The request ends when ctx ends
+// or after the cluster's request timeout, whichever comes first.
+func (c *Cluster) requestJSON(ctx context.Context, subject string, payload []byte) (json.RawMessage, error) {
+	rctx, cancel := context.WithTimeout(ctx, c.requestTimeout)
+	defer cancel()
+	msg, err := c.nc.RequestWithContext(rctx, subject, payload)
 	if err != nil {
-		return nil, fmt.Errorf("request %s: %w", subject, err)
+		return nil, fmt.Errorf("request %s: %w", subject, timeoutErr(ctx, err))
 	}
 	if !json.Valid(msg.Data) {
 		return nil, fmt.Errorf("request %s: reply not valid JSON", subject)
@@ -159,10 +161,22 @@ func (c *Cluster) requestJSON(subject string, payload []byte) (json.RawMessage, 
 	return json.RawMessage(msg.Data), nil
 }
 
+// timeoutErr reports the end of the request window as nats.ErrTimeout, as
+// nc.Request did, so callers keep telling a slow server (504) from other
+// failures. When the caller's own ctx ended, its error is kept.
+func timeoutErr(ctx context.Context, err error) error {
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		return nats.ErrTimeout
+	}
+	return err
+}
+
 // discover publishes a request and collects every reply that lands on the
-// inbox until the discovery window elapses. Replies that aren't valid JSON
-// are dropped with a warn log — matches the Rust behavior.
-func (c *Cluster) discover(subject string, payload []byte, window time.Duration) ([]json.RawMessage, error) {
+// inbox until the discovery window elapses or ctx ends. Replies that
+// aren't valid JSON are dropped with a warn log — matches the Rust
+// behavior. When ctx ends before the window, the replies so far are
+// dropped and ctx's error is returned.
+func (c *Cluster) discover(ctx context.Context, subject string, payload []byte, window time.Duration) ([]json.RawMessage, error) {
 	inbox := c.nc.NewRespInbox()
 	sub, err := c.nc.SubscribeSync(inbox)
 	if err != nil {
@@ -177,16 +191,16 @@ func (c *Cluster) discover(subject string, payload []byte, window time.Duration)
 		return nil, fmt.Errorf("flush: %w", err)
 	}
 
-	deadline := time.Now().Add(window)
+	wctx, cancel := context.WithTimeout(ctx, window)
+	defer cancel()
 	var replies []json.RawMessage
 	for {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			break
-		}
-		msg, err := sub.NextMsg(remaining)
+		msg, err := sub.NextMsgWithContext(wctx)
 		if err != nil {
-			break // timeout or sub closed
+			if cerr := ctx.Err(); cerr != nil {
+				return nil, fmt.Errorf("discover %s: %w", subject, cerr)
+			}
+			break // window elapsed or sub closed
 		}
 		if !json.Valid(msg.Data) {
 			defaultLogger().Warn("discarding malformed sys reply", "subject", subject)

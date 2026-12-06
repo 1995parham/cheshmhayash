@@ -53,7 +53,7 @@ func (j *jsm) health(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if data == nil {
-		out, err := c.JSMOverview()
+		out, err := c.JSMOverview(r.Context())
 		if err != nil {
 			upstreamError(w, j.log, err)
 			return

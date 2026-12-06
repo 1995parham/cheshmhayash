@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+
+	"github.com/1995parham/cheshmhayash/internal/metrics"
 )
 
 // DefaultOverviewPeriod is how often each cluster's JSZ overview is
@@ -28,7 +30,12 @@ type OverviewCache struct {
 	subMu sync.Mutex
 	subs  map[string][]chan OverviewSnapshot
 
-	sink Sink
+	sink    Sink
+	metrics *metrics.Metrics
+
+	// cancel ends the refreshers that Start spawned; wg joins them.
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
 }
 
 // Sink receives every refresh tick after the snapshot is stored and
@@ -64,17 +71,37 @@ func NewOverviewCache(mgr *Manager, log *slog.Logger, period time.Duration) *Ove
 }
 
 // Start spawns one refresher goroutine per configured cluster. Refreshers
-// exit when ctx is cancelled.
+// exit when ctx is cancelled or Stop is called; each closes its SSE
+// subscribers on the way out, which ends their streams. Call Start once.
 func (oc *OverviewCache) Start(ctx context.Context) {
+	ctx, oc.cancel = context.WithCancel(ctx)
 	for _, name := range oc.mgr.Names() {
-		go oc.refresh(ctx, name)
+		oc.wg.Go(func() { oc.refresh(ctx, name) })
 	}
 }
+
+// Stop ends the refreshers and waits for them, including a refresh in
+// flight (bounded by the discovery timeout). Call it after the HTTP
+// server has shut down and before the NATS connections close. It is a
+// no-op when Start was never called, and safe to call more than once.
+func (oc *OverviewCache) Stop() {
+	if oc.cancel != nil {
+		oc.cancel()
+	}
+	oc.Wait()
+}
+
+// Wait blocks until every refresher has exited.
+func (oc *OverviewCache) Wait() { oc.wg.Wait() }
 
 // SetSink registers the post-refresh hook. Call it once, before Start:
 // the refreshers read the sink on their own goroutines, and nothing
 // synchronises a later write.
 func (oc *OverviewCache) SetSink(s Sink) { oc.sink = s }
+
+// SetMetrics records each refresh's duration and failures in m. Like
+// SetSink, call it before Start.
+func (oc *OverviewCache) SetMetrics(m *metrics.Metrics) { oc.metrics = m }
 
 func (oc *OverviewCache) refresh(ctx context.Context, name string) {
 	c := oc.mgr.Get(name)
@@ -83,7 +110,14 @@ func (oc *OverviewCache) refresh(ctx context.Context, name string) {
 	}
 
 	tick := func() {
-		replies, err := c.JSMOverview()
+		start := time.Now()
+		replies, err := c.JSMOverview(ctx)
+		if ctx.Err() != nil {
+			// Shutting down: the aborted refresh is not a failure, and
+			// nobody should see it.
+			return
+		}
+		oc.metrics.ObserveRefresh(name, time.Since(start), err)
 		snap := OverviewSnapshot{Updated: time.Now()}
 		if err != nil {
 			snap.Err = err.Error()
@@ -98,7 +132,7 @@ func (oc *OverviewCache) refresh(ctx context.Context, name string) {
 		}
 	}
 
-	// Initial refresh — don't block the caller.
+	// Initial refresh, on the refresher goroutine so Start does not block.
 	tick()
 
 	t := time.NewTicker(oc.period)

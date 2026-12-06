@@ -357,7 +357,7 @@ type clusterArg struct {
 	Cluster string `json:"cluster"`
 }
 
-func toolServerPing(_ context.Context, s *Server, args json.RawMessage) (string, error) {
+func toolServerPing(ctx context.Context, s *Server, args json.RawMessage) (string, error) {
 	var a clusterArg
 	if err := decodeArgs(args, &a); err != nil {
 		return "", err
@@ -366,7 +366,7 @@ func toolServerPing(_ context.Context, s *Server, args json.RawMessage) (string,
 	if err != nil {
 		return "", err
 	}
-	out, err := c.Ping()
+	out, err := c.Ping(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -378,7 +378,7 @@ type pingEndpointArg struct {
 	Endpoint string `json:"endpoint"`
 }
 
-func toolServerPingEndpoint(_ context.Context, s *Server, args json.RawMessage) (string, error) {
+func toolServerPingEndpoint(ctx context.Context, s *Server, args json.RawMessage) (string, error) {
 	var a pingEndpointArg
 	if err := decodeArgs(args, &a); err != nil {
 		return "", err
@@ -390,7 +390,7 @@ func toolServerPingEndpoint(_ context.Context, s *Server, args json.RawMessage) 
 	if err != nil {
 		return "", err
 	}
-	out, err := c.PingEndpoint(a.Endpoint)
+	out, err := c.PingEndpoint(ctx, a.Endpoint)
 	if err != nil {
 		return "", err
 	}
@@ -403,7 +403,7 @@ type serverEndpointArg struct {
 	Endpoint string `json:"endpoint"`
 }
 
-func toolServerEndpoint(_ context.Context, s *Server, args json.RawMessage) (string, error) {
+func toolServerEndpoint(ctx context.Context, s *Server, args json.RawMessage) (string, error) {
 	var a serverEndpointArg
 	if err := decodeArgs(args, &a); err != nil {
 		return "", err
@@ -418,7 +418,7 @@ func toolServerEndpoint(_ context.Context, s *Server, args json.RawMessage) (str
 	if err != nil {
 		return "", err
 	}
-	out, err := c.ServerEndpoint(a.ServerID, a.Endpoint)
+	out, err := c.ServerEndpoint(ctx, a.ServerID, a.Endpoint)
 	if err != nil {
 		return "", err
 	}
@@ -431,7 +431,7 @@ type accountEndpointArg struct {
 	Endpoint string `json:"endpoint"`
 }
 
-func toolAccountEndpoint(_ context.Context, s *Server, args json.RawMessage) (string, error) {
+func toolAccountEndpoint(ctx context.Context, s *Server, args json.RawMessage) (string, error) {
 	var a accountEndpointArg
 	if err := decodeArgs(args, &a); err != nil {
 		return "", err
@@ -446,14 +446,14 @@ func toolAccountEndpoint(_ context.Context, s *Server, args json.RawMessage) (st
 	if err != nil {
 		return "", err
 	}
-	out, err := c.AccountEndpoint(a.Account, a.Endpoint)
+	out, err := c.AccountEndpoint(ctx, a.Account, a.Endpoint)
 	if err != nil {
 		return "", err
 	}
 	return rawArray(out), nil
 }
 
-func toolJSMOverview(_ context.Context, s *Server, args json.RawMessage) (string, error) {
+func toolJSMOverview(ctx context.Context, s *Server, args json.RawMessage) (string, error) {
 	var a clusterArg
 	if err := decodeArgs(args, &a); err != nil {
 		return "", err
@@ -462,7 +462,7 @@ func toolJSMOverview(_ context.Context, s *Server, args json.RawMessage) (string
 	if err != nil {
 		return "", err
 	}
-	out, err := c.JSMOverview()
+	out, err := c.JSMOverview(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -475,7 +475,7 @@ type healthArg struct {
 	MinPending *int64 `json:"min_pending"`
 }
 
-func toolJetStreamHealth(_ context.Context, s *Server, args json.RawMessage) (string, error) {
+func toolJetStreamHealth(ctx context.Context, s *Server, args json.RawMessage) (string, error) {
 	var a healthArg
 	if err := decodeArgs(args, &a); err != nil {
 		return "", err
@@ -495,7 +495,7 @@ func toolJetStreamHealth(_ context.Context, s *Server, args json.RawMessage) (st
 	if err != nil {
 		return "", err
 	}
-	out, err := c.JSMOverview()
+	out, err := c.JSMOverview(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -515,7 +515,7 @@ type streamListArg struct {
 	Offset  uint64 `json:"offset"`
 }
 
-func toolStreamList(_ context.Context, s *Server, args json.RawMessage) (string, error) {
+func toolStreamList(ctx context.Context, s *Server, args json.RawMessage) (string, error) {
 	var a streamListArg
 	if err := decodeArgs(args, &a); err != nil {
 		return "", err
@@ -524,7 +524,7 @@ func toolStreamList(_ context.Context, s *Server, args json.RawMessage) (string,
 	if err != nil {
 		return "", err
 	}
-	out, err := c.ListStreams(a.Offset)
+	out, err := c.ListStreams(ctx, a.Offset)
 	if err != nil {
 		return "", err
 	}
@@ -536,7 +536,7 @@ type streamArg struct {
 	Stream  string `json:"stream"`
 }
 
-func toolStreamInfo(_ context.Context, s *Server, args json.RawMessage) (string, error) {
+func toolStreamInfo(ctx context.Context, s *Server, args json.RawMessage) (string, error) {
 	var a streamArg
 	if err := decodeArgs(args, &a); err != nil {
 		return "", err
@@ -548,7 +548,7 @@ func toolStreamInfo(_ context.Context, s *Server, args json.RawMessage) (string,
 	if err != nil {
 		return "", err
 	}
-	out, err := c.StreamInfo(a.Stream)
+	out, err := c.StreamInfo(ctx, a.Stream)
 	if err != nil {
 		return "", err
 	}
@@ -561,7 +561,7 @@ type consumerListArg struct {
 	Offset  uint64 `json:"offset"`
 }
 
-func toolConsumerList(_ context.Context, s *Server, args json.RawMessage) (string, error) {
+func toolConsumerList(ctx context.Context, s *Server, args json.RawMessage) (string, error) {
 	var a consumerListArg
 	if err := decodeArgs(args, &a); err != nil {
 		return "", err
@@ -573,7 +573,7 @@ func toolConsumerList(_ context.Context, s *Server, args json.RawMessage) (strin
 	if err != nil {
 		return "", err
 	}
-	out, err := c.ListConsumers(a.Stream, a.Offset)
+	out, err := c.ListConsumers(ctx, a.Stream, a.Offset)
 	if err != nil {
 		return "", err
 	}
@@ -586,7 +586,7 @@ type consumerArg struct {
 	Consumer string `json:"consumer"`
 }
 
-func toolConsumerInfo(_ context.Context, s *Server, args json.RawMessage) (string, error) {
+func toolConsumerInfo(ctx context.Context, s *Server, args json.RawMessage) (string, error) {
 	var a consumerArg
 	if err := decodeArgs(args, &a); err != nil {
 		return "", err
@@ -598,7 +598,7 @@ func toolConsumerInfo(_ context.Context, s *Server, args json.RawMessage) (strin
 	if err != nil {
 		return "", err
 	}
-	out, err := c.ConsumerInfo(a.Stream, a.Consumer)
+	out, err := c.ConsumerInfo(ctx, a.Stream, a.Consumer)
 	if err != nil {
 		return "", err
 	}
@@ -612,7 +612,7 @@ type serverIDArg struct {
 	ServerID string `json:"server_id"`
 }
 
-func toolServerReload(_ context.Context, s *Server, args json.RawMessage) (string, error) {
+func toolServerReload(ctx context.Context, s *Server, args json.RawMessage) (string, error) {
 	var a serverIDArg
 	if err := decodeArgs(args, &a); err != nil {
 		return "", err
@@ -624,7 +624,7 @@ func toolServerReload(_ context.Context, s *Server, args json.RawMessage) (strin
 	if err != nil {
 		return "", err
 	}
-	out, err := c.Reload(a.ServerID)
+	out, err := c.Reload(ctx, a.ServerID)
 	if err != nil {
 		return "", err
 	}
@@ -637,7 +637,7 @@ type serverIDConfirmArg struct {
 	Confirm  bool   `json:"confirm"`
 }
 
-func toolServerLameDuck(_ context.Context, s *Server, args json.RawMessage) (string, error) {
+func toolServerLameDuck(ctx context.Context, s *Server, args json.RawMessage) (string, error) {
 	var a serverIDConfirmArg
 	if err := decodeArgs(args, &a); err != nil {
 		return "", err
@@ -652,7 +652,7 @@ func toolServerLameDuck(_ context.Context, s *Server, args json.RawMessage) (str
 	if err != nil {
 		return "", err
 	}
-	out, err := c.LameDuck(a.ServerID)
+	out, err := c.LameDuck(ctx, a.ServerID)
 	if err != nil {
 		return "", err
 	}
@@ -666,7 +666,7 @@ type kickArg struct {
 	Confirm  bool   `json:"confirm"`
 }
 
-func toolServerKick(_ context.Context, s *Server, args json.RawMessage) (string, error) {
+func toolServerKick(ctx context.Context, s *Server, args json.RawMessage) (string, error) {
 	var a kickArg
 	if err := decodeArgs(args, &a); err != nil {
 		return "", err
@@ -681,7 +681,7 @@ func toolServerKick(_ context.Context, s *Server, args json.RawMessage) (string,
 	if err != nil {
 		return "", err
 	}
-	out, err := c.Kick(a.ServerID, a.CID)
+	out, err := c.Kick(ctx, a.ServerID, a.CID)
 	if err != nil {
 		return "", err
 	}
@@ -694,7 +694,7 @@ type streamUpdateArg struct {
 	Config  map[string]json.RawMessage `json:"config"`
 }
 
-func toolStreamUpdate(_ context.Context, s *Server, args json.RawMessage) (string, error) {
+func toolStreamUpdate(ctx context.Context, s *Server, args json.RawMessage) (string, error) {
 	var a streamUpdateArg
 	if err := decodeArgs(args, &a); err != nil {
 		return "", err
@@ -723,7 +723,7 @@ func toolStreamUpdate(_ context.Context, s *Server, args json.RawMessage) (strin
 	if err != nil {
 		return "", err
 	}
-	out, err := c.UpdateStream(a.Stream, payload)
+	out, err := c.UpdateStream(ctx, a.Stream, payload)
 	if err != nil {
 		return "", err
 	}
@@ -736,7 +736,7 @@ type streamConfirmArg struct {
 	Confirm bool   `json:"confirm"`
 }
 
-func toolStreamPurge(_ context.Context, s *Server, args json.RawMessage) (string, error) {
+func toolStreamPurge(ctx context.Context, s *Server, args json.RawMessage) (string, error) {
 	var a streamConfirmArg
 	if err := decodeArgs(args, &a); err != nil {
 		return "", err
@@ -751,14 +751,14 @@ func toolStreamPurge(_ context.Context, s *Server, args json.RawMessage) (string
 	if err != nil {
 		return "", err
 	}
-	out, err := c.PurgeStream(a.Stream)
+	out, err := c.PurgeStream(ctx, a.Stream)
 	if err != nil {
 		return "", err
 	}
 	return string(out), nil
 }
 
-func toolStreamDelete(_ context.Context, s *Server, args json.RawMessage) (string, error) {
+func toolStreamDelete(ctx context.Context, s *Server, args json.RawMessage) (string, error) {
 	var a streamConfirmArg
 	if err := decodeArgs(args, &a); err != nil {
 		return "", err
@@ -773,7 +773,7 @@ func toolStreamDelete(_ context.Context, s *Server, args json.RawMessage) (strin
 	if err != nil {
 		return "", err
 	}
-	out, err := c.DeleteStream(a.Stream)
+	out, err := c.DeleteStream(ctx, a.Stream)
 	if err != nil {
 		return "", err
 	}
@@ -787,7 +787,7 @@ type consumerConfirmArg struct {
 	Confirm  bool   `json:"confirm"`
 }
 
-func toolConsumerDelete(_ context.Context, s *Server, args json.RawMessage) (string, error) {
+func toolConsumerDelete(ctx context.Context, s *Server, args json.RawMessage) (string, error) {
 	var a consumerConfirmArg
 	if err := decodeArgs(args, &a); err != nil {
 		return "", err
@@ -802,7 +802,7 @@ func toolConsumerDelete(_ context.Context, s *Server, args json.RawMessage) (str
 	if err != nil {
 		return "", err
 	}
-	out, err := c.DeleteConsumer(a.Stream, a.Consumer)
+	out, err := c.DeleteConsumer(ctx, a.Stream, a.Consumer)
 	if err != nil {
 		return "", err
 	}
@@ -814,7 +814,7 @@ type clusterConfirmArg struct {
 	Confirm bool   `json:"confirm"`
 }
 
-func toolMetaStepdown(_ context.Context, s *Server, args json.RawMessage) (string, error) {
+func toolMetaStepdown(ctx context.Context, s *Server, args json.RawMessage) (string, error) {
 	var a clusterConfirmArg
 	if err := decodeArgs(args, &a); err != nil {
 		return "", err
@@ -826,14 +826,14 @@ func toolMetaStepdown(_ context.Context, s *Server, args json.RawMessage) (strin
 	if err != nil {
 		return "", err
 	}
-	out, err := c.MetaLeaderStepdown()
+	out, err := c.MetaLeaderStepdown(ctx)
 	if err != nil {
 		return "", err
 	}
 	return string(out), nil
 }
 
-func toolStreamStepdown(_ context.Context, s *Server, args json.RawMessage) (string, error) {
+func toolStreamStepdown(ctx context.Context, s *Server, args json.RawMessage) (string, error) {
 	var a streamConfirmArg
 	if err := decodeArgs(args, &a); err != nil {
 		return "", err
@@ -848,14 +848,14 @@ func toolStreamStepdown(_ context.Context, s *Server, args json.RawMessage) (str
 	if err != nil {
 		return "", err
 	}
-	out, err := c.StreamLeaderStepdown(a.Stream)
+	out, err := c.StreamLeaderStepdown(ctx, a.Stream)
 	if err != nil {
 		return "", err
 	}
 	return string(out), nil
 }
 
-func toolConsumerStepdown(_ context.Context, s *Server, args json.RawMessage) (string, error) {
+func toolConsumerStepdown(ctx context.Context, s *Server, args json.RawMessage) (string, error) {
 	var a consumerConfirmArg
 	if err := decodeArgs(args, &a); err != nil {
 		return "", err
@@ -870,7 +870,7 @@ func toolConsumerStepdown(_ context.Context, s *Server, args json.RawMessage) (s
 	if err != nil {
 		return "", err
 	}
-	out, err := c.ConsumerLeaderStepdown(a.Stream, a.Consumer)
+	out, err := c.ConsumerLeaderStepdown(ctx, a.Stream, a.Consumer)
 	if err != nil {
 		return "", err
 	}
