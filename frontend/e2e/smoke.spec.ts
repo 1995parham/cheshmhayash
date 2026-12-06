@@ -56,3 +56,29 @@ test("narrow screens do not horizontally scroll", async ({ page }) => {
     expect(await overflow(), `overflow on #${tab}`).toBeLessThanOrEqual(1);
   }
 });
+
+// The server sends a Content-Security-Policy (internal/handler). Every
+// view, and the CodeMirror stream editor, must work under it.
+test("the content security policy blocks nothing the panel uses", async ({ page }) => {
+  await page.addInitScript(() => {
+    const seen: string[] = [];
+    (window as unknown as { cspViolations: string[] }).cspViolations = seen;
+    document.addEventListener("securitypolicyviolation", (e) => {
+      seen.push(`${e.violatedDirective} ${e.blockedURI}`);
+    });
+  });
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "cheshmhayash" })).toBeVisible();
+  for (const tab of ["Servers", "Health", "Topology", "Trends", "Tap", "JetStream"]) {
+    await page.getByRole("button", { name: tab }).click();
+    await page.waitForTimeout(500);
+  }
+  await page.locator("tr", { hasText: "orders" }).first().click();
+  await page.getByRole("button", { name: "Edit" }).click();
+  await expect(page.locator(".cm-editor")).toBeVisible();
+
+  const violations = await page.evaluate(
+    () => (window as unknown as { cspViolations: string[] }).cspViolations,
+  );
+  expect(violations).toEqual([]);
+});

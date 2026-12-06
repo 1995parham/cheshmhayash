@@ -93,13 +93,19 @@ func Mux(
 	if authn.Enabled() {
 		inner = authn.Middleware(mux)
 	}
-	return cors(requestLog(logger, inner))
+	// The SPA is served from the same origin as the API (the Vite dev
+	// server proxies /api), so the dashboard sends no CORS headers and
+	// refuses cross-origin unsafe requests: a session cookie must not let
+	// another site's page purge a stream. Requests without Origin and
+	// Sec-Fetch-Site (curl, scripts) are not browsers and pass.
+	return securityHeaders(requestLog(logger, http.NewCrossOriginProtection().Handler(inner)))
 }
 
 // MCPMux builds the HTTP handler for the MCP server
 // (`cheshmhayash mcp --http`): a liveness probe at /healthz, the MCP
 // Streamable HTTP transport at /mcp, and the RFC 9728 OAuth metadata
-// endpoints. It shares the dashboard's CORS + request-logging wrappers.
+// endpoints. It shares the dashboard's request log; see mcpCORS for why it
+// keeps open CORS and no cross-origin protection.
 //
 // authn is optional (nil ⇒ no auth). mcpKeys, when non-empty, gates /mcp
 // with bearer-token auth independently of authn — MCP keys work even with
@@ -123,7 +129,7 @@ func MCPMux(
 	// auth.mcp_oauth is enabled.
 	authn.RegisterMCPMetadata(mux)
 
-	return cors(requestLog(logger, mux))
+	return mcpCORS(requestLog(logger, mux))
 }
 
 // Cache rules of the SPA. Vite names every file under /assets/ by its
@@ -203,24 +209,57 @@ func writeRawArray(w http.ResponseWriter, items []json.RawMessage) {
 	_, _ = w.Write([]byte("]"))
 }
 
-// upstreamError translates a NATS error to a 502 with a JSON body so the
-// frontend can show it.
+// upstreamError translates an error of a natsx call to a status with a
+// JSON body so the frontend can show it: a name that cannot be a subject
+// token is the caller's 400, no responders is a 503 (nothing serves the
+// subject: JetStream is off, the login is not in the system account, or
+// the server is gone), a timeout is a 504, and anything else a 502.
 func upstreamError(w http.ResponseWriter, log *slog.Logger, err error) {
+	if errors.Is(err, natsx.ErrInvalidToken) {
+		writeJSON(w, http.StatusBadRequest, apiError{Message: err.Error()})
+		return
+	}
 	log.Warn("upstream request failed", "err", err)
-	status := http.StatusBadGateway
-	if errors.Is(err, nats.ErrNoResponders) {
-		status = http.StatusBadGateway
-	} else if errors.Is(err, nats.ErrTimeout) {
+	status, msg := http.StatusBadGateway, err.Error()
+	switch {
+	case errors.Is(err, nats.ErrNoResponders):
+		status = http.StatusServiceUnavailable
+		msg = "no NATS server answered; check that JetStream is enabled and the login is in the system account: " + msg
+	case errors.Is(err, nats.ErrTimeout):
 		status = http.StatusGatewayTimeout
 	}
-	writeJSON(w, status, apiError{Message: err.Error()})
+	writeJSON(w, status, apiError{Message: msg})
 }
 
 // ----- middleware ------------------------------------------------------
 
-// cors mirrors actix-cors' allow-any behavior used by the previous Rust
-// build. Tighten the origin list if exposing publicly.
-func cors(next http.Handler) http.Handler {
+// contentSecurityPolicy fits the built SPA: Vite emits module scripts and
+// no inline script, CodeMirror and React style attributes need inline
+// styles, images are /banner.png and data: URIs (favicon, CSS icons), and
+// every fetch, EventSource and tap stream goes to the same origin.
+const contentSecurityPolicy = "default-src 'self'; script-src 'self'; " +
+	"style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; " +
+	"connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; " +
+	"frame-ancestors 'none'"
+
+// securityHeaders sets the browser hardening headers on every dashboard
+// response.
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", contentSecurityPolicy)
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		h.Set("X-Frame-Options", "DENY")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// mcpCORS lets browser-based MCP clients (an inspector on another origin)
+// reach `mcp --http`. It is safe there and only there: /mcp authenticates
+// with an Authorization bearer token, never a cookie, so a foreign page
+// gains nothing it could not do itself. The dashboard must not use it.
+func mcpCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
@@ -264,9 +303,13 @@ type statusRecorder struct {
 
 func (r *statusRecorder) WriteHeader(c int) { r.status = c; r.ResponseWriter.WriteHeader(c) }
 
-// Flush passes through to the underlying writer so SSE (e.g. /mcp GET)
-// keeps working — http.ResponseWriter loses its Flusher capability when
-// wrapped unless the wrapper exposes it explicitly.
+// Unwrap lets http.ResponseController reach the underlying writer's
+// Flush, SetWriteDeadline and other optional methods.
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
+
+// Flush passes through to the underlying writer for handlers that still
+// assert http.Flusher (the /mcp GET stream); the dashboard's SSE handlers
+// use http.ResponseController, which goes through Unwrap.
 func (r *statusRecorder) Flush() {
 	if f, ok := r.ResponseWriter.(http.Flusher); ok {
 		f.Flush()

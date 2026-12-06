@@ -81,6 +81,13 @@ the same one you would get from the HTTP monitoring interface.
 Destructive JetStream actions require `?confirm=true`; without it the
 server responds with `428 Precondition Required`.
 
+The API is same-origin only: it sends no CORS headers and refuses a
+`POST`/`PUT`/`PATCH`/`DELETE` that a browser sends from another origin,
+so another site cannot use a signed-in session. Responses carry a
+`Content-Security-Policy` and the usual hardening headers. A stream,
+consumer, server or account name with a `.`, `*`, `>` or whitespace is a
+`400`; no responders from NATS is a `503`.
+
 ### Real-time + LLM integration
 
 - Per-cluster JSZ overview is refreshed in the background and pushed to

@@ -286,6 +286,16 @@ whole cluster.
 Destructive verbs require `?confirm=true`; without it the server returns
 `428 Precondition Required`.
 
+`handler.Mux` is same-origin: no CORS, `http.CrossOriginProtection`
+refuses cross-origin browser writes (403), and `securityHeaders` sets the
+CSP (`'unsafe-inline'` styles are for CodeMirror; the e2e smoke spec
+fails on any CSP violation) plus nosniff / DENY / Referrer-Policy.
+`MCPMux` keeps open CORS (`mcpCORS`) because `/mcp` uses bearer tokens.
+`upstreamError` maps `natsx.ErrInvalidToken` → 400, no responders → 503,
+timeout → 504, else 502. `httpserver.New` sets ReadHeader/Read/Idle
+timeouts and never a WriteTimeout (SSE). SSE handlers flush through
+`http.ResponseController` (`statusRecorder` has `Unwrap`).
+
 ## Subsystems
 
 - **Overview cache** (`internal/natsx/cache.go`) — one goroutine per
@@ -413,7 +423,9 @@ Destructive verbs require `?confirm=true`; without it the server returns
   shape.
 - New SYS or JS subject: add a thin method to `internal/natsx/`, expose
   via `internal/handler/`, register a tool in `internal/mcp/tools.go`,
-  then call from `frontend/src/api.ts`.
+  then call from `frontend/src/api.ts`. A natsx method that joins a name
+  into a subject checks it with `natsx.ValidToken` first (leading `-`
+  stays valid: ops deletes such consumers), so HTTP and MCP both refuse.
 - Cluster-wide aggregation (per-account / per-stream / per-consumer)
   happens client-side in `frontend/src/api.ts#aggregateOverview` from
   the single `/overview` payload. The server keeps only bounded,
