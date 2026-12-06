@@ -41,7 +41,7 @@ The commands come in two families, and they connect in different ways.
 | `--creds` | `NATS_CREDS` | A credentials file. |
 | `--schemas` | `CHESHMHAYASH_SCHEMAS` | An extra schemas file. Repeat it for more. |
 
-**Operations commands** (`consumer`, `peer`, `stream`, `bot`) use NATS contexts: the `~/.config/nats/context/*.json` files that `nats context` writes. You pass `--context prod-a`, and the credentials come from that file. They need no separate credential handling.
+**Operations commands** (`consumer`, `peer`, `stream`, `bot`) use NATS contexts: the `*.json` files that `nats context` writes under `$XDG_CONFIG_HOME/nats/context/` (by default `~/.config/nats/context/`). You pass `--context prod-a`, and the credentials come from that file. They are loaded with the same code natscli uses, so creds, nkey seed files, TLS client certificates and CAs, a SOCKS proxy and a JetStream domain or API prefix all work. They need no separate credential handling.
 
 ## The pages here
 

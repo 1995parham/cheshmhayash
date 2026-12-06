@@ -13,10 +13,13 @@ The bot does what a person does with `consumer scan` and `consumer apply`, with 
 
 ## Configuration
 
-The bot reads the ops config (`--ops-config`, default `~/.config/cheshmhayash/ops.yaml`) and NATS contexts from `~/.config/nats/context/`.
+The bot reads the ops config (`--ops-config`, default `~/.config/cheshmhayash/ops.yaml`) and NATS contexts from `$XDG_CONFIG_HOME/nats/context/` (by default `~/.config/nats/context/`).
+
+Cron specs are read in `bot.timezone`, an IANA name such as `Asia/Tehran`; when it is empty they are read in UTC, whatever the host's zone is. When a run is still going as its schedule fires again, that tick is skipped, so one schedule never runs twice at once.
 
 ```yaml
 bot:
+  timezone: Asia/Tehran          # empty means UTC
   schedules:
     # kind defaults to consumer-stale: the only kind that makes a manifest
     # and an approve link. The other kinds are reports.
@@ -152,7 +155,7 @@ The bot account must be a member of the team and of the channel. If Mattermost g
 
 ## Audit log
 
-Each scan, preview and apply is one JSON line in `audit_log`. The bot opens the file in append mode and holds no lock, so you can rotate it with logrotate.
+Each scan, preview and apply is one JSON line in `audit_log`. An auto-delete run writes `auto-delete.start` before it deletes anything and `auto-delete` with the outcome afterwards, so a run that dies half-way still leaves a line. The bot opens the file in append mode and holds no lock, so you can rotate it with logrotate.
 
 ## On Kubernetes
 
