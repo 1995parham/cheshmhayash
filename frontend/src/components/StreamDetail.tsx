@@ -39,7 +39,15 @@ export function StreamDetail({
   const cl = s.cluster ?? {};
 
   async function purge() {
-    if (!(await confirm.ask("Purge stream", `Delete every message in ${streamName}?`))) return;
+    if (
+      !(await confirm.ask(
+        "Purge stream",
+        `Delete every message in ${streamName}? This cannot be undone.`,
+        "danger",
+        streamName,
+      ))
+    )
+      return;
     try {
       await api.purgeStream(cluster, streamName);
       toast.push(`${streamName} purged`, "ok");
@@ -49,7 +57,15 @@ export function StreamDetail({
     }
   }
   async function del() {
-    if (!(await confirm.ask("Delete stream", `Permanently delete ${streamName}?`))) return;
+    if (
+      !(await confirm.ask(
+        "Delete stream",
+        `Permanently delete ${streamName} with its messages and consumers? This cannot be undone.`,
+        "danger",
+        streamName,
+      ))
+    )
+      return;
     try {
       await api.deleteStream(cluster, streamName);
       toast.push(`${streamName} deleted`, "ok");

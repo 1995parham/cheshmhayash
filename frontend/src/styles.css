@@ -966,6 +966,19 @@ dialog button.primary {
 dialog button.primary:hover {
   background: #355d92;
 }
+dialog button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+dialog .confirm-expect {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+dialog .confirm-expect input {
+  width: 100%;
+  box-sizing: border-box;
+}
 
 /* -------------------- editor dialog --------------- */
 

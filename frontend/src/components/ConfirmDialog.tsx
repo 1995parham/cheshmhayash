@@ -9,27 +9,33 @@ import {
   useState,
 } from "react";
 
+type Variant = "danger" | "primary";
+
 interface ConfirmRequest {
   title: string;
   body: string;
-  variant?: "danger" | "primary";
+  variant: Variant;
+  // When set, the Approve button stays disabled until the user types this exact text.
+  expect?: string;
   resolve: (ok: boolean) => void;
 }
 
 interface ConfirmContext {
-  ask: (title: string, body: string, variant?: "danger" | "primary") => Promise<boolean>;
+  ask: (title: string, body: string, variant?: Variant, expect?: string) => Promise<boolean>;
 }
 
 const Ctx = createContext<ConfirmContext | null>(null);
 
 export function ConfirmProvider({ children }: { children: ReactNode }) {
   const [req, setReq] = useState<ConfirmRequest | null>(null);
+  const [typed, setTyped] = useState("");
   const dlgRef = useRef<HTMLDialogElement | null>(null);
 
   const ask = useCallback(
-    (title: string, body: string, variant: "danger" | "primary" = "danger") =>
+    (title: string, body: string, variant: Variant = "danger", expect?: string) =>
       new Promise<boolean>((resolve) => {
-        setReq({ title, body, variant, resolve });
+        setTyped("");
+        setReq({ title, body, variant, expect, resolve });
       }),
     [],
   );
@@ -40,8 +46,10 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
     }
   }, [req]);
 
+  const approved = !req?.expect || typed === req.expect;
+
   const close = (ok: boolean) => {
-    if (!req) return;
+    if (!req || (ok && !approved)) return;
     req.resolve(ok);
     dlgRef.current?.close();
     setReq(null);
@@ -61,10 +69,36 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
       >
         <h3 style={{ marginTop: 0 }}>{req?.title ?? "Confirm"}</h3>
         <p>{req?.body}</p>
+        {req?.expect ? (
+          <form
+            className="confirm-expect"
+            onSubmit={(e) => {
+              e.preventDefault();
+              close(true);
+            }}
+          >
+            <label htmlFor="confirm-expect">
+              Type <span className="mono">{req.expect}</span> to approve:
+            </label>
+            <input
+              id="confirm-expect"
+              className="mono"
+              value={typed}
+              onChange={(e) => setTyped(e.target.value)}
+              autoComplete="off"
+              spellCheck={false}
+              autoFocus
+            />
+          </form>
+        ) : null}
         <menu>
           <button onClick={() => close(false)}>Cancel</button>
-          <button className={req?.variant ?? "danger"} onClick={() => close(true)}>
-            Confirm
+          <button
+            className={req?.variant ?? "danger"}
+            onClick={() => close(true)}
+            disabled={!approved}
+          >
+            Approve
           </button>
         </menu>
       </dialog>
