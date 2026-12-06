@@ -36,7 +36,25 @@ updates:
           - minor
           - patch
 
+  # ---- Docs site npm packages (site/package.json) --------------------------
+  - package-ecosystem: npm
+    directory: "/site"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+      prefix-development: "chore(deps-dev)"
+    groups:
+      site-minor-patch:
+        update-types:
+          - minor
+          - patch
+
   # ---- GitHub Actions used by the workflows --------------------------------
+  # Every action is pinned by full commit SHA with the version in a trailing
+  # comment; Dependabot bumps the SHA and the comment together.
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
