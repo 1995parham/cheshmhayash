@@ -3,6 +3,7 @@ package httpsrv
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/1995parham/cheshmhayash/internal/ops/approval"
 	"github.com/1995parham/cheshmhayash/internal/ops/cleanup"
 	"github.com/1995parham/cheshmhayash/internal/ops/infra/store"
 	"github.com/1995parham/cheshmhayash/internal/ops/manifest"
@@ -39,60 +41,14 @@ func newApprovalServer(t *testing.T) (*Server, store.Store) {
 	return New(":0", st, Options{SigningKey: approvalSigningKey, Connector: connector}, log.New(io.Discard, "", 0)), st
 }
 
-func TestSignApprovalDeterministic(t *testing.T) {
-	a := signApproval("k", "m-1")
+// testID is the manifest ID the approval tests store and sign.
+const testID = "m-1"
 
-	b := signApproval("k", "m-1")
-	if a != b {
-		t.Errorf("HMAC not stable: %q != %q", a, b)
-	}
+// putManifest stores a one-entry manifest under testID.
+func putManifest(t *testing.T, st store.Store) {
+	t.Helper()
 
-	if a == signApproval("different-key", "m-1") {
-		t.Errorf("HMAC ignored key")
-	}
-
-	if a == signApproval("k", "m-2") {
-		t.Errorf("HMAC ignored manifest id")
-	}
-}
-
-func TestApprovalPreviewRequiresToken(t *testing.T) {
-	s, st := newApprovalServer(t)
-	if err := st.Put(context.Background(), "m-1", &manifest.Manifest{Version: manifest.Version, GeneratedAt: time.Now()}); err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/approve/m-1?token=wrong", nil)
-	s.e.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("status=%d want 401", rec.Code)
-	}
-}
-
-// TestApprovalPreviewRejectsMalformedID guards against reflecting an
-// unvalidated id into the response (reflected XSS): a malformed id is
-// rejected with 400 before the token check or any echo of the value.
-func TestApprovalPreviewRejectsMalformedID(t *testing.T) {
-	s, _ := newApprovalServer(t)
-
-	rec := httptest.NewRecorder()
-	// "<script>" url-encoded; the would-be XSS payload must never reach the body.
-	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/approve/%3Cscript%3E?token=wrong", nil)
-	s.e.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status=%d want 400", rec.Code)
-	}
-
-	if contains(rec.Body.String(), "<script>") {
-		t.Errorf("malformed id reflected into body: %s", rec.Body.String())
-	}
-}
-
-func TestApprovalPreviewHappyPath(t *testing.T) {
-	s, st := newApprovalServer(t)
+	id := testID
 
 	m := &manifest.Manifest{
 		Version:     manifest.Version,
@@ -104,15 +60,88 @@ func TestApprovalPreviewHappyPath(t *testing.T) {
 			NumPending: 10,
 		}},
 	}
-	if err := st.Put(context.Background(), "m-1", m); err != nil {
+	if err := st.Put(context.Background(), id, m); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
+}
 
-	tok := s.SignApproval("m-1")
+// signStored signs a token for purpose on the stored copy of testID, as
+// the bot does when it builds a link.
+func signStored(t *testing.T, s *Server, st store.Store, p approval.Purpose) string {
+	t.Helper()
+
+	id := testID
+
+	m, err := st.Get(context.Background(), id)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+
+	tok, err := s.signer.Sign(p, id, m)
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+
+	return tok
+}
+
+func doMethod(s *Server, method, path string) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/approve/m-1?token="+tok, nil)
+	req := httptest.NewRequestWithContext(context.Background(), method, path, nil)
 	s.e.ServeHTTP(rec, req)
 
+	return rec
+}
+
+// stubApply replaces the apply bridge for the test and counts its calls.
+func stubApply(t *testing.T, result *cleanup.Result, err error) *int {
+	t.Helper()
+
+	orig := applyManifest
+
+	t.Cleanup(func() { applyManifest = orig })
+
+	calls := 0
+	applyManifest = func(_ context.Context, _ *manifest.Manifest, _ cleanup.Connector, _ *protect.Protector) (*cleanup.Result, error) {
+		calls++
+
+		return result, err
+	}
+
+	return &calls
+}
+
+func TestApprovalPreviewRequiresToken(t *testing.T) {
+	s, st := newApprovalServer(t)
+	putManifest(t, st)
+
+	if rec := doMethod(s, http.MethodGet, "/approve/m-1?token=wrong"); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status=%d want 401", rec.Code)
+	}
+}
+
+// TestApprovalPreviewRejectsMalformedID guards against reflecting an
+// unvalidated id into the response (reflected XSS): a malformed id is
+// rejected with 400 before the token check or any echo of the value.
+func TestApprovalPreviewRejectsMalformedID(t *testing.T) {
+	s, _ := newApprovalServer(t)
+
+	// "<script>" url-encoded; the would-be XSS payload must never reach the body.
+	rec := doMethod(s, http.MethodGet, "/approve/%3Cscript%3E?token=wrong")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status=%d want 400", rec.Code)
+	}
+
+	if contains(rec.Body.String(), "<script>") {
+		t.Errorf("malformed id reflected into body: %s", rec.Body.String())
+	}
+}
+
+func TestApprovalPreviewHappyPath(t *testing.T) {
+	s, st := newApprovalServer(t)
+	putManifest(t, st)
+
+	rec := doMethod(s, http.MethodGet, "/approve/m-1?token="+signStored(t, s, st, approval.Approve))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -122,44 +151,41 @@ func TestApprovalPreviewHappyPath(t *testing.T) {
 	}
 }
 
-func TestApprovalDoBadToken(t *testing.T) {
-	s, _ := newApprovalServer(t)
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/approve/m-1?token=wrong", nil)
-	s.e.ServeHTTP(rec, req)
+func TestApprovalRefusesViewToken(t *testing.T) {
+	s, st := newApprovalServer(t)
+	putManifest(t, st)
+	calls := stubApply(t, &cleanup.Result{}, nil)
 
+	rec := doMethod(s, http.MethodPost, "/approve/m-1?token="+signStored(t, s, st, approval.View))
 	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status=%d want 401: a viewer token must not approve", rec.Code)
+	}
+
+	if *calls != 0 {
+		t.Fatalf("apply ran %d times", *calls)
+	}
+}
+
+func TestApprovalDoBadToken(t *testing.T) {
+	s, st := newApprovalServer(t)
+	putManifest(t, st)
+
+	if rec := doMethod(s, http.MethodPost, "/approve/m-1?token=wrong"); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("status=%d want 401", rec.Code)
 	}
 }
 
-func TestApprovalDoHappyPath(t *testing.T) {
+func TestApprovalDoHappyPathIsSingleUse(t *testing.T) {
 	s, st := newApprovalServer(t)
+	putManifest(t, st)
 
-	m := &manifest.Manifest{
-		Version:     manifest.Version,
-		GeneratedAt: time.Now(),
-		Entries:     []manifest.Entry{{Cluster: "c", Stream: "s", Consumer: "x"}},
-	}
-	if err := st.Put(context.Background(), "m-1", m); err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-	// Stub the apply bridge so we don't try to connect to NATS.
-	origApply := applyManifest
+	calls := stubApply(t, &cleanup.Result{Deleted: 1, Events: []cleanup.Event{{
+		Cluster: "c", Stream: "s", Consumer: "x", Action: cleanup.ActionDeleted,
+	}}}, nil)
 
-	t.Cleanup(func() { applyManifest = origApply })
+	path := "/approve/m-1?token=" + signStored(t, s, st, approval.Approve)
 
-	applyManifest = func(_ context.Context, _ *manifest.Manifest, _ cleanup.Connector, _ *protect.Protector) (*cleanup.Result, error) {
-		return &cleanup.Result{Deleted: 1, Events: []cleanup.Event{{
-			Cluster: "c", Stream: "s", Consumer: "x", Action: cleanup.ActionDeleted,
-		}}}, nil
-	}
-
-	tok := s.SignApproval("m-1")
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/approve/m-1?token="+tok, nil)
-	s.e.ServeHTTP(rec, req)
-
+	rec := doMethod(s, http.MethodPost, path)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -179,17 +205,102 @@ func TestApprovalDoHappyPath(t *testing.T) {
 	if len(body.Events) != 1 || body.Events[0].Action != cleanup.ActionDeleted {
 		t.Errorf("events=%+v", body.Events)
 	}
+
+	// The same URL again: 410 Gone for both the preview and the apply,
+	// and apply does not run a second time.
+	if rec := doMethod(s, http.MethodPost, path); rec.Code != http.StatusGone {
+		t.Fatalf("second POST status=%d want 410", rec.Code)
+	}
+
+	if rec := doMethod(s, http.MethodGet, path); rec.Code != http.StatusGone {
+		t.Fatalf("GET after apply status=%d want 410", rec.Code)
+	}
+
+	if *calls != 1 {
+		t.Fatalf("apply ran %d times, want 1", *calls)
+	}
+}
+
+func TestApprovalFailedApplyWithNoDeletionCanRetry(t *testing.T) {
+	s, st := newApprovalServer(t)
+	putManifest(t, st)
+	stubApply(t, &cleanup.Result{}, errors.New("nats unreachable"))
+
+	path := "/approve/m-1?token=" + signStored(t, s, st, approval.Approve)
+
+	if rec := doMethod(s, http.MethodPost, path); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status=%d want 500", rec.Code)
+	}
+
+	if applied, _ := st.Applied(context.Background(), "m-1"); applied {
+		t.Fatal("an apply that deleted nothing must give the URL back")
+	}
+}
+
+func TestApprovalPartialApplyStaysUsed(t *testing.T) {
+	s, st := newApprovalServer(t)
+	putManifest(t, st)
+	stubApply(t, &cleanup.Result{Deleted: 1, Failed: 1}, errors.New("one delete failed"))
+
+	path := "/approve/m-1?token=" + signStored(t, s, st, approval.Approve)
+
+	if rec := doMethod(s, http.MethodPost, path); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status=%d want 500", rec.Code)
+	}
+
+	if rec := doMethod(s, http.MethodPost, path); rec.Code != http.StatusGone {
+		t.Fatalf("status=%d want 410 after a partial apply", rec.Code)
+	}
+}
+
+func TestApprovalRefusesChangedManifest(t *testing.T) {
+	s, st := newApprovalServer(t)
+	putManifest(t, st)
+	calls := stubApply(t, &cleanup.Result{}, nil)
+
+	tok := signStored(t, s, st, approval.Approve)
+
+	// Someone rewrites the manifest after the link went out.
+	m, _ := st.Get(context.Background(), "m-1")
+	m.Entries = append(m.Entries, manifest.Entry{Cluster: "c", Stream: "s", Consumer: "added-later"})
+
+	if err := st.Put(context.Background(), "m-1", m); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	if rec := doMethod(s, http.MethodPost, "/approve/m-1?token="+tok); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status=%d want 401 for a changed manifest", rec.Code)
+	}
+
+	if *calls != 0 {
+		t.Fatalf("apply ran %d times", *calls)
+	}
+}
+
+func TestApprovalRefusesExpiredToken(t *testing.T) {
+	st, err := store.NewFile(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFile: %v", err)
+	}
+
+	connector := func(string) (*nats.Conn, func(), error) { return nil, func() {}, nil }
+	s := New(":0", st, Options{SigningKey: approvalSigningKey, ApprovalTTL: time.Nanosecond, Connector: connector}, log.New(io.Discard, "", 0))
+	putManifest(t, st)
+
+	// A one-nanosecond TTL rounds the expiry down to the current second,
+	// so the token is already expired when it is checked.
+	rec := doMethod(s, http.MethodGet, "/approve/m-1?token="+signStored(t, s, st, approval.Approve))
+	if rec.Code != http.StatusUnauthorized || !contains(rec.Body.String(), "expired") {
+		t.Fatalf("status=%d body=%s want 401 token expired", rec.Code, rec.Body.String())
+	}
 }
 
 func TestApprovalDisabledWithoutKey(t *testing.T) {
 	st, _ := store.NewFile(t.TempDir())
 	connector := func(string) (*nats.Conn, func(), error) { return nil, func() {}, nil }
 	s := New(":0", st, Options{Connector: connector}, log.New(io.Discard, "", 0))
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/approve/m-1?token=anything", nil)
-	s.e.ServeHTTP(rec, req)
 
-	if rec.Code == http.StatusOK {
+	if rec := doMethod(s, http.MethodGet, "/approve/m-1?token=anything"); rec.Code == http.StatusOK {
 		t.Fatalf("expected non-200 when approval disabled; got %d", rec.Code)
 	}
 }

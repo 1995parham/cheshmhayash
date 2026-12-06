@@ -29,6 +29,7 @@ import (
 	"github.com/knadh/koanf/providers/file"
 	"github.com/knadh/koanf/v2"
 
+	"github.com/1995parham/cheshmhayash/internal/ops/approval"
 	"github.com/1995parham/cheshmhayash/internal/ops/protect"
 )
 
@@ -64,14 +65,21 @@ type ContextOptions struct {
 // schedule produces manifests, the store persists them, the notify list
 // announces them, and the HTTP listener exposes them.
 type Bot struct {
-	Schedules  []Schedule `koanf:"schedules"`
-	Notify     []string   `koanf:"notify"`
-	Owners     []Owner    `koanf:"owners"`
-	Store      string     `koanf:"store"`
-	AuditLog   string     `koanf:"audit_log"`
-	HTTP       HTTP       `koanf:"http"`
-	SigningKey string     `koanf:"signing_key"`
-	Mattermost Mattermost `koanf:"mattermost"`
+	Schedules []Schedule `koanf:"schedules"`
+	Notify    []string   `koanf:"notify"`
+	Owners    []Owner    `koanf:"owners"`
+	Store     string     `koanf:"store"`
+	AuditLog  string     `koanf:"audit_log"`
+	HTTP      HTTP       `koanf:"http"`
+	// SigningKey is the HMAC key of the signed approval and manifest
+	// URLs. Empty disables /approve and /manifest.
+	SigningKey string `koanf:"signing_key"`
+	// SlashToken is the token the chat platform sends with each slash
+	// command. Empty falls back to SigningKey, with a warning at start.
+	SlashToken string `koanf:"slash_token"`
+	// ApprovalTTL is how long a signed URL stays valid (default 24h).
+	ApprovalTTL time.Duration `koanf:"approval_ttl"`
+	Mattermost  Mattermost    `koanf:"mattermost"`
 }
 
 // Mattermost is the pull-mode listener block: cheshmhayash opens a WebSocket
@@ -180,6 +188,9 @@ func Load(path string) (*Config, error) {
 		Defaults: Defaults{
 			MinIdle: 24 * time.Hour,
 			Format:  "tsv",
+		},
+		Bot: Bot{
+			ApprovalTTL: approval.DefaultTTL,
 		},
 	}
 	if err := k.Unmarshal("", cfg); err != nil {

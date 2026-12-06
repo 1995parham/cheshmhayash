@@ -80,10 +80,10 @@ func scan(parent context.Context, deps Deps, ctxName, streamFilter string) strin
 		Kind: "scan.adhoc", Schedule: "chat:" + ctxName, Manifest: id, Entries: stale,
 	})
 
-	return formatScanReply(deps, ctxName, id, m, stale)
+	return formatScanReply(ctx, deps, ctxName, id, m, stale)
 }
 
-func formatScanReply(deps Deps, ctxName, id string, m *manifest.Manifest, stale int) string {
+func formatScanReply(ctx context.Context, deps Deps, ctxName, id string, m *manifest.Manifest, stale int) string {
 	var b strings.Builder
 
 	fmt.Fprintf(&b, "**`%s`** scan: **%d stale consumers** found (manifest `%s`)\n\n", ctxName, stale, id)
@@ -107,13 +107,20 @@ func formatScanReply(deps Deps, ctxName, id string, m *manifest.Manifest, stale 
 
 	b.WriteString(mdTable([]string{"Stream", "Consumer", "Pending", "Idle"}, rows))
 
-	base := strings.TrimSuffix(deps.BaseURL, "/")
-	if base != "" && deps.SigningKey != "" {
-		token := signApprovalToken(deps.SigningKey, id)
-		fmt.Fprintf(&b, "\n**Approve**: %s/approve/%s?token=%s\n", base, id, token)
-	} else {
+	if deps.BaseURL == "" || deps.Signer == nil {
 		fmt.Fprintf(&b, "\n_(approve URL not generated — bot has no base_url / signing_key configured)_\n")
+
+		return b.String()
 	}
+
+	links, err := deps.Signer.Links(ctx, deps.Store, deps.BaseURL, id)
+	if err != nil {
+		fmt.Fprintf(&b, "\n_(approve URL not generated: %v)_\n", err)
+
+		return b.String()
+	}
+
+	fmt.Fprintf(&b, "\n**Approve** (valid %s, single use): %s\n", deps.Signer.TTL(), links.Approve)
 
 	return b.String()
 }

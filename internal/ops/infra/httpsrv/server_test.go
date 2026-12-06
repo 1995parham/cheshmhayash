@@ -14,6 +14,7 @@ import (
 	"github.com/labstack/echo/v5"
 	"gopkg.in/yaml.v3"
 
+	"github.com/1995parham/cheshmhayash/internal/ops/approval"
 	"github.com/1995parham/cheshmhayash/internal/ops/infra/metrics"
 	"github.com/1995parham/cheshmhayash/internal/ops/infra/store"
 	"github.com/1995parham/cheshmhayash/internal/ops/manifest"
@@ -29,7 +30,7 @@ func newTestServer(t *testing.T) (*Server, store.Store) {
 
 	logger := log.New(io.Discard, "", 0)
 
-	return New(":0", st, Options{}, logger), st
+	return New(":0", st, Options{SigningKey: approvalSigningKey}, logger), st
 }
 
 func doRequest(s *Server, path string) *httptest.ResponseRecorder {
@@ -75,7 +76,11 @@ func TestGetManifestRoundTrip(t *testing.T) {
 		t.Fatalf("Put: %v", err)
 	}
 
-	rec := doRequest(s, "/manifest/m-1")
+	if rec := doRequest(s, "/manifest/m-1"); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("without token: status=%d want 401", rec.Code)
+	}
+
+	rec := doRequest(s, "/manifest/m-1?token="+signStored(t, s, st, approval.View))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -92,6 +97,34 @@ func TestGetManifestRoundTrip(t *testing.T) {
 
 	if len(got.Entries) != 1 || got.Entries[0].Consumer != "stale-one" {
 		t.Errorf("unexpected manifest: %+v", got)
+	}
+}
+
+func TestGetManifestAcceptsApprovalTokenAfterApply(t *testing.T) {
+	s, st := newTestServer(t)
+	putManifest(t, st)
+
+	tok := signStored(t, s, st, approval.Approve)
+	if err := st.MarkApplied(context.Background(), "m-1"); err != nil {
+		t.Fatalf("MarkApplied: %v", err)
+	}
+
+	if rec := doRequest(s, "/manifest/m-1?token="+tok); rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s; an applied manifest stays viewable with its approve token", rec.Code, rec.Body.String())
+	}
+}
+
+func TestGetManifestDisabledWithoutKey(t *testing.T) {
+	st, err := store.NewFile(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFile: %v", err)
+	}
+
+	s := New(":0", st, Options{}, log.New(io.Discard, "", 0))
+	putManifest(t, st)
+
+	if rec := doRequest(s, "/manifest/m-1"); rec.Code != http.StatusNotFound {
+		t.Fatalf("status=%d want 404 (route absent without a signing key)", rec.Code)
 	}
 }
 

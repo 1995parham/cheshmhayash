@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"strconv"
 
+	"github.com/1995parham/cheshmhayash/internal/ops/approval"
 	"github.com/1995parham/cheshmhayash/internal/ops/audit"
 	"github.com/1995parham/cheshmhayash/internal/ops/infra/store"
 )
@@ -20,14 +21,15 @@ import (
 // (HTTP /slash and the pull-mode WebSocket listener) build one of these
 // and pass it to Dispatch.
 //
-// Store + Audit are always required. BaseURL + SigningKey are needed
-// only by the on-demand scan command (which embeds a signed approve URL
-// in its reply); other commands ignore them.
+// Store + Audit are always required. BaseURL + Signer are needed only by
+// the on-demand scan command (which embeds a signed approve URL in its
+// reply); other commands ignore them. A nil Signer means no signing_key is
+// configured.
 type Deps struct {
-	Store      store.Store
-	Audit      *audit.Logger
-	BaseURL    string
-	SigningKey string
+	Store   store.Store
+	Audit   *audit.Logger
+	BaseURL string
+	Signer  *approval.Signer
 }
 
 // Help is the canned usage message. It's identical across transports so

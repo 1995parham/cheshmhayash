@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/urfave/cli/v3"
 
+	"github.com/1995parham/cheshmhayash/internal/ops/approval"
 	"github.com/1995parham/cheshmhayash/internal/ops/audit"
 	"github.com/1995parham/cheshmhayash/internal/ops/chatops"
 	"github.com/1995parham/cheshmhayash/internal/ops/cleanup"
@@ -107,6 +108,10 @@ func serve(ctx context.Context, cfg *config.Config) error {
 
 	sched := scheduler.New(logger)
 
+	// nil when signing_key is empty: no signed links, /approve and
+	// /manifest are off.
+	signer := approval.NewSigner(cfg.Bot.SigningKey, cfg.Bot.ApprovalTTL)
+
 	for _, s := range cfg.Bot.Schedules {
 		var job scheduler.Job
 
@@ -118,7 +123,7 @@ func serve(ctx context.Context, cfg *config.Config) error {
 		case config.KindStreamReport:
 			job = buildStreamReportJob(s, dispatch, auditLog, met, logger)
 		default: // "" or consumer-stale
-			job = buildScanJob(s, manifestStore, dispatch, cfg.Bot.HTTP.BaseURL, cfg.Bot.SigningKey, auditLog, met, guard, logger)
+			job = buildScanJob(s, manifestStore, dispatch, cfg.Bot.HTTP.BaseURL, signer, auditLog, met, guard, logger)
 		}
 
 		if err := sched.Add(job); err != nil { //nolint:contextcheck // job carries its own ctx via Job.Run
@@ -136,21 +141,23 @@ func serve(ctx context.Context, cfg *config.Config) error {
 	// same set — HTTP slash and the Mattermost WebSocket listener both
 	// route through chatops.Dispatch.
 	deps := chatops.Deps{
-		Store:      manifestStore,
-		Audit:      auditLog,
-		BaseURL:    cfg.Bot.HTTP.BaseURL,
-		SigningKey: cfg.Bot.SigningKey,
+		Store:   manifestStore,
+		Audit:   auditLog,
+		BaseURL: cfg.Bot.HTTP.BaseURL,
+		Signer:  signer,
 	}
 
 	if cfg.Bot.HTTP.Listen != "" {
 		server := httpsrv.New(cfg.Bot.HTTP.Listen, manifestStore,
 			httpsrv.Options{
-				SigningKey: cfg.Bot.SigningKey,
-				Connector:  botConnector,
-				Audit:      auditLog,
-				BaseURL:    cfg.Bot.HTTP.BaseURL,
-				Metrics:    met,
-				Protect:    guard,
+				SigningKey:  cfg.Bot.SigningKey,
+				ApprovalTTL: cfg.Bot.ApprovalTTL,
+				SlashToken:  cfg.Bot.SlashToken,
+				Connector:   botConnector,
+				Audit:       auditLog,
+				BaseURL:     cfg.Bot.HTTP.BaseURL,
+				Metrics:     met,
+				Protect:     guard,
 			},
 			logger,
 		)
@@ -313,13 +320,13 @@ func buildDispatcher(b config.Bot) (*dispatcher, error) {
 
 // buildScanJob captures one schedule's settings and returns the function
 // the scheduler will fire on the cron clock.
-func buildScanJob(s config.Schedule, manifestStore store.Store, dispatch *dispatcher, baseURL, signingKey string, auditLog *audit.Logger, met *metrics.Metrics, guard *protect.Protector, logger *log.Logger) scheduler.Job {
+func buildScanJob(s config.Schedule, manifestStore store.Store, dispatch *dispatcher, baseURL string, signer *approval.Signer, auditLog *audit.Logger, met *metrics.Metrics, guard *protect.Protector, logger *log.Logger) scheduler.Job {
 	return scheduler.Job{
 		Name: s.Name,
 		Spec: s.Cron,
 		Run: func(ctx context.Context) error {
 			start := time.Now()
-			candidates, err := runScan(ctx, s, manifestStore, dispatch, baseURL, signingKey, auditLog, guard, logger)
+			candidates, err := runScan(ctx, s, manifestStore, dispatch, baseURL, signer, auditLog, guard, logger)
 			met.ObserveScan(s.Name, config.KindConsumerStale, candidates, time.Since(start), err)
 
 			return err
@@ -482,7 +489,7 @@ func runStreamReport(ctx context.Context, s config.Schedule, dispatch *dispatche
 	return len(under), nil
 }
 
-func runScan(ctx context.Context, s config.Schedule, manifestStore store.Store, dispatch *dispatcher, baseURL, signingKey string, auditLog *audit.Logger, guard *protect.Protector, logger *log.Logger) (int, error) {
+func runScan(ctx context.Context, s config.Schedule, manifestStore store.Store, dispatch *dispatcher, baseURL string, signer *approval.Signer, auditLog *audit.Logger, guard *protect.Protector, logger *log.Logger) (int, error) {
 	scanCtx, cancel := context.WithTimeout(ctx, scanTimeout)
 	defer cancel()
 
@@ -533,7 +540,18 @@ func runScan(ctx context.Context, s config.Schedule, manifestStore store.Store, 
 
 	_ = auditLog.Log(audit.Event{Kind: "scan", Schedule: s.Name, Manifest: id, Entries: len(m.Entries)})
 
-	dispatch.post(ctx, s, m, id, baseURL, signingKey, logger)
+	// Signed links need both a public URL and a signing key. Without them
+	// the message goes out with no links; `show <id>` in chat still works.
+	var links approval.Links
+
+	if baseURL != "" && signer != nil {
+		links, err = signer.Links(ctx, manifestStore, baseURL, id)
+		if err != nil {
+			logger.Printf("schedule %s: sign links for %s: %v", s.Name, id, err)
+		}
+	}
+
+	dispatch.post(ctx, s, m, id, links, logger)
 
 	return len(m.Entries), nil
 }
@@ -642,7 +660,7 @@ func buildAutoDeleteMessage(s config.Schedule, r *cleanup.Result) notify.Message
 // post fans the manifest out: per-owner subset messages to each owner's
 // notify list (no approve URL — owners get visibility, not approval),
 // and the full manifest with the signed approve URL to the global list.
-func (d *dispatcher) post(ctx context.Context, s config.Schedule, m *manifest.Manifest, id, baseURL, signingKey string, logger *log.Logger) {
+func (d *dispatcher) post(ctx context.Context, s config.Schedule, m *manifest.Manifest, id string, links approval.Links, logger *log.Logger) {
 	if len(d.perOwner) > 0 {
 		grouped := d.router.Group(m.Entries)
 		for ownerName, entries := range grouped {
@@ -660,7 +678,7 @@ func (d *dispatcher) post(ctx context.Context, s config.Schedule, m *manifest.Ma
 		}
 	}
 
-	master := buildMessage(s, m, id, baseURL, signingKey)
+	master := buildMessage(s, m, id, links)
 	for _, n := range d.global {
 		if err := n.Post(ctx, master); err != nil {
 			logger.Printf("notify global sink=%s: %v", n.Name(), err)
@@ -702,7 +720,10 @@ func buildManifest(s config.Schedule, rows []scanner.Row) *manifest.Manifest {
 	return m
 }
 
-func buildMessage(s config.Schedule, m *manifest.Manifest, id, baseURL, signingKey string) notify.Message {
+// buildMessage renders the global message for a stored manifest. links are
+// the signed approve and viewer URLs; they are empty when the bot has no
+// base_url or signing_key, and the message then carries no links.
+func buildMessage(s config.Schedule, m *manifest.Manifest, id string, links approval.Links) notify.Message {
 	var body strings.Builder
 	fmt.Fprintf(&body, "Schedule **%s** found %d stale consumer", s.Name, len(m.Entries))
 
@@ -722,23 +743,15 @@ func buildMessage(s config.Schedule, m *manifest.Manifest, id, baseURL, signingK
 		fmt.Fprintf(&body, "- `%s/%s` (pending=%d, idle=%s)\n", e.Stream, e.Consumer, e.NumPending, e.Idle)
 	}
 
-	base := strings.TrimSuffix(baseURL, "/")
-
-	link := ""
-	if base != "" {
-		link = base + "/manifest/" + id
-	}
-
-	if base != "" && signingKey != "" {
-		token := httpsrv.SignApprovalToken(signingKey, id)
-		fmt.Fprintf(&body, "\nApprove: %s/approve/%s?token=%s\n", base, id, token)
+	if links.Approve != "" {
+		fmt.Fprintf(&body, "\nApprove (works once, until the link expires): %s\n", links.Approve)
 	}
 
 	return notify.Message{
 		Title:      fmt.Sprintf("cheshmhayash cleanup candidates (%s)", s.Name),
 		Body:       body.String(),
 		ManifestID: id,
-		Link:       link,
+		Link:       links.View,
 	}
 }
 

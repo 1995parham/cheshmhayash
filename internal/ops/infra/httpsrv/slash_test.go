@@ -1,6 +1,7 @@
 package httpsrv
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -127,6 +128,67 @@ func TestSlashUnknownSubcommand(t *testing.T) {
 	got := decodeSlash(t, doSlash(s, neturl.Values{"token": {"tok"}, "text": {"frobnicate"}}))
 	if !strings.Contains(got.Text, "unknown subcommand") {
 		t.Errorf("text=%q", got.Text)
+	}
+}
+
+func TestSlashTokenSeparateFromSigningKey(t *testing.T) {
+	st, err := store.NewFile(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFile: %v", err)
+	}
+
+	var logs bytes.Buffer
+
+	s := New(":0", st, Options{SigningKey: "hmac-key", SlashToken: "slash-tok"}, log.New(&logs, "", 0))
+
+	if rec := doSlash(s, neturl.Values{"token": {"hmac-key"}, "text": {"list"}}); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("signing_key as slash token: status=%d want 401", rec.Code)
+	}
+
+	if rec := doSlash(s, neturl.Values{"token": {"slash-tok"}, "text": {"list"}}); rec.Code != http.StatusOK {
+		t.Fatalf("slash_token: status=%d want 200", rec.Code)
+	}
+
+	if strings.Contains(logs.String(), "WARN") {
+		t.Errorf("no warning expected when slash_token is set: %q", logs.String())
+	}
+}
+
+// TestSlashTokenFallsBackToSigningKey keeps deployments that only have
+// signing_key working, and warns about it at start.
+func TestSlashTokenFallsBackToSigningKey(t *testing.T) {
+	st, err := store.NewFile(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFile: %v", err)
+	}
+
+	var logs bytes.Buffer
+
+	s := New(":0", st, Options{SigningKey: "hmac-key"}, log.New(&logs, "", 0))
+
+	if rec := doSlash(s, neturl.Values{"token": {"hmac-key"}, "text": {"list"}}); rec.Code != http.StatusOK {
+		t.Fatalf("fallback: status=%d want 200", rec.Code)
+	}
+
+	if !strings.Contains(logs.String(), "WARN: bot.slash_token is not set") {
+		t.Errorf("missing fallback warning: %q", logs.String())
+	}
+}
+
+func TestSlashTokenWithoutSigningKey(t *testing.T) {
+	st, err := store.NewFile(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFile: %v", err)
+	}
+
+	s := New(":0", st, Options{SlashToken: "slash-tok"}, log.New(io.Discard, "", 0))
+
+	if rec := doSlash(s, neturl.Values{"token": {"slash-tok"}, "text": {"list"}}); rec.Code != http.StatusOK {
+		t.Fatalf("status=%d want 200", rec.Code)
+	}
+
+	if rec := doRequest(s, "/manifest/m-1?token=x"); rec.Code != http.StatusNotFound {
+		t.Fatalf("/manifest without signing_key: status=%d want 404", rec.Code)
 	}
 }
 
