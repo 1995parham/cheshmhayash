@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -46,6 +48,52 @@ func TestFileRoundTrip(t *testing.T) {
 
 	if !reflect.DeepEqual(original, got) {
 		t.Fatalf("round trip mismatch:\noriginal: %+v\ngot:      %+v", original, got)
+	}
+}
+
+// Put replaces a manifest atomically (manifest.Write's temp file and
+// rename), and a temporary file left by a crash is not listed as a manifest.
+func TestFilePutReplacesAndListSkipsTempFiles(t *testing.T) {
+	dir := t.TempDir()
+
+	s, err := NewFile(dir)
+	if err != nil {
+		t.Fatalf("NewFile: %v", err)
+	}
+
+	ctx := t.Context()
+
+	if err := s.Put(ctx, "m-1", sampleManifest()); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	updated := sampleManifest()
+	updated.Entries[0].Skip = true
+
+	if err := s.Put(ctx, "m-1", updated); err != nil {
+		t.Fatalf("second Put: %v", err)
+	}
+
+	got, err := s.Get(ctx, "m-1")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+
+	if !got.Entries[0].Skip {
+		t.Error("second Put did not replace the manifest")
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, ".m-2.yaml.123.tmp"), []byte("partial"), 0o600); err != nil {
+		t.Fatalf("seed temp file: %v", err)
+	}
+
+	ids, err := s.List(ctx)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+
+	if !reflect.DeepEqual(ids, []string{"m-1"}) {
+		t.Errorf("List = %v, want [m-1]", ids)
 	}
 }
 

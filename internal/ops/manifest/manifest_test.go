@@ -4,7 +4,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -76,8 +79,92 @@ func TestWriteRefusesToOverwriteByDefault(t *testing.T) {
 		t.Fatal("expected refusal, got nil")
 	}
 
+	b, err := os.ReadFile(path) //nolint:gosec // path is test-controlled
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+
+	if string(b) != "existing\n" {
+		t.Fatalf("refused write still changed the file: %q", b)
+	}
+
 	if err := m.Write(path, true); err != nil {
 		t.Fatalf("force should succeed: %v", err)
+	}
+
+	if _, err := Read(path); err != nil {
+		t.Fatalf("forced write is not a readable manifest: %v", err)
+	}
+}
+
+// Write leaves no temporary file behind, on success or on refusal, and the
+// manifest it writes is private to its owner.
+func TestWriteLeavesNoTempFiles(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "manifest.yaml")
+	m := &Manifest{Version: Version, GeneratedAt: time.Now()}
+
+	if err := m.Write(path, false); err != nil {
+		t.Fatalf("first write: %v", err)
+	}
+
+	if err := m.Write(path, false); err == nil {
+		t.Fatal("second write without force = nil error, want refusal")
+	}
+
+	if err := m.Write(path, true); err != nil {
+		t.Fatalf("forced write: %v", err)
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("readdir: %v", err)
+	}
+
+	if len(entries) != 1 || entries[0].Name() != "manifest.yaml" {
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+
+		t.Fatalf("directory holds %v, want only manifest.yaml", names)
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Errorf("mode = %o, want 600", perm)
+	}
+}
+
+// Of many writers racing to create the same manifest without force, exactly
+// one wins: the no-overwrite check and the write are one step.
+func TestWriteNoOverwriteIsExclusive(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "manifest.yaml")
+
+	const writers = 16
+
+	var (
+		wg   sync.WaitGroup
+		wins atomic.Int32
+	)
+
+	for i := range writers {
+		wg.Go(func() {
+			m := &Manifest{Version: Version, GeneratedAt: time.Now(), GeneratedBy: strconv.Itoa(i)}
+			if m.Write(path, false) == nil {
+				wins.Add(1)
+			}
+		})
+	}
+
+	wg.Wait()
+
+	if got := wins.Load(); got != 1 {
+		t.Fatalf("%d writers succeeded, want exactly 1", got)
 	}
 }
 

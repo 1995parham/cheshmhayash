@@ -10,7 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -93,23 +95,79 @@ func parse(b []byte, source string) (*Manifest, error) {
 // Write serializes the manifest to path. Refuses to overwrite an existing
 // file unless force is true — apply produces no backup of the previous
 // manifest, so a careless re-run shouldn't be able to clobber edits.
+//
+// The write is atomic: the YAML goes to a temporary file in the same
+// directory, is synced to disk, and only then takes the name path (rename
+// when force is set, a hard link otherwise, which fails if path exists). A
+// crash or a full disk leaves either the old file or the new one, never a
+// truncated manifest, and two writers cannot both win the no-overwrite check.
 func (m *Manifest) Write(path string, force bool) error {
-	if !force {
-		if _, err := os.Stat(path); err == nil {
-			return fmt.Errorf("%s already exists (use --force to overwrite)", path)
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
-
 	b, err := yaml.Marshal(m)
 	if err != nil {
 		return fmt.Errorf("marshal manifest: %w", err)
 	}
 
-	if err := os.WriteFile(path, b, 0o600); err != nil {
+	dir := filepath.Dir(path)
+
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
 		return fmt.Errorf("write manifest %s: %w", path, err)
 	}
 
+	tmpName := tmp.Name()
+	// The temporary name is gone after a rename and redundant after a link;
+	// removing it is a no-op in the first case and the cleanup in the others.
+	defer func() { _ = os.Remove(tmpName) }()
+
+	if err := writeSynced(tmp, b); err != nil {
+		return fmt.Errorf("write manifest %s: %w", path, err)
+	}
+
+	if force {
+		err = os.Rename(tmpName, path)
+	} else {
+		err = os.Link(tmpName, path)
+	}
+
+	switch {
+	case errors.Is(err, fs.ErrExist):
+		return fmt.Errorf("%s already exists (use --force to overwrite)", path)
+	case err != nil:
+		return fmt.Errorf("write manifest %s: %w", path, err)
+	}
+
+	syncDir(dir)
+
 	return nil
+}
+
+// writeSynced writes b to f, syncs it to disk and closes it. CreateTemp
+// already made f 0600, which is what a manifest wants.
+func writeSynced(f *os.File, b []byte) error {
+	if _, err := f.Write(b); err != nil {
+		_ = f.Close()
+
+		return err
+	}
+
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+
+		return err
+	}
+
+	return f.Close()
+}
+
+// syncDir makes the new directory entry durable. Best effort: some
+// platforms and file systems cannot sync a directory, and the data itself
+// is already synced.
+func syncDir(dir string) {
+	d, err := os.Open(dir) //nolint:gosec // dir is the parent of the operator-supplied manifest path
+	if err != nil {
+		return
+	}
+
+	_ = d.Sync()
+	_ = d.Close()
 }
