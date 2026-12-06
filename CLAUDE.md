@@ -428,8 +428,10 @@ Destructive verbs require `?confirm=true`; without it the server returns
 
 - `npm run typecheck` runs `tsc -b --noEmit` over both project
   references. Faster than `npm run build` for type errors.
-- The CodeMirror bundle is the biggest part of `index-*.js` (~640 kB).
-  Code-split if you ever add a route that doesn't need the editor.
+- Each tab view and `StreamEditor` (CodeMirror, ~430 kB) load with
+  `React.lazy`, so `index-*.js` holds only the shell (~250 kB). Keep a
+  new tab lazy in `App.tsx`. Each tab sits in an `ErrorBoundary` (one
+  more wraps the whole panel) that shows the error and a retry.
 - Lucide icons are tree-shakeable — import named (`import { X } from
   "lucide-react"`), never `import *`. Brand glyphs (GitHub) aren't in
   lucide; inline a small SVG (see `Footer.tsx`).

@@ -10,21 +10,37 @@ import {
   TrendingUp,
   Users,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { type ApiError, api } from "./api";
-import { AccountsView } from "./components/AccountsView";
 import { ConfirmProvider } from "./components/ConfirmDialog";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Footer } from "./components/Footer";
-import { HealthView } from "./components/HealthView";
-import { JetStreamView } from "./components/JetStreamView";
 import { LoginScreen } from "./components/LoginScreen";
-import { ServersView } from "./components/ServersView";
-import { TapView } from "./components/TapView";
-import { TopologyView } from "./components/TopologyView";
-import { TrendView } from "./components/TrendView";
 import { canWrite, displayName, useAuth } from "./hooks/useAuth";
 import { CanWriteProvider } from "./state/access";
 import { ToastProvider, useToast } from "./state/toast";
+
+// Each tab view is its own chunk, loaded the first time the tab opens, so
+// the first paint downloads only the shell and the active tab.
+const ServersView = lazy(() =>
+  import("./components/ServersView").then((m) => ({ default: m.ServersView })),
+);
+const AccountsView = lazy(() =>
+  import("./components/AccountsView").then((m) => ({ default: m.AccountsView })),
+);
+const JetStreamView = lazy(() =>
+  import("./components/JetStreamView").then((m) => ({ default: m.JetStreamView })),
+);
+const HealthView = lazy(() =>
+  import("./components/HealthView").then((m) => ({ default: m.HealthView })),
+);
+const TopologyView = lazy(() =>
+  import("./components/TopologyView").then((m) => ({ default: m.TopologyView })),
+);
+const TrendView = lazy(() =>
+  import("./components/TrendView").then((m) => ({ default: m.TrendView })),
+);
+const TapView = lazy(() => import("./components/TapView").then((m) => ({ default: m.TapView })));
 
 type Tab = "servers" | "accounts" | "jetstream" | "health" | "topology" | "trends" | "tap";
 
@@ -39,11 +55,13 @@ function tabFromHash(): Tab {
 
 export function App() {
   return (
-    <ToastProvider>
-      <ConfirmProvider>
-        <Shell />
-      </ConfirmProvider>
-    </ToastProvider>
+    <ErrorBoundary label="The panel">
+      <ToastProvider>
+        <ConfirmProvider>
+          <Shell />
+        </ConfirmProvider>
+      </ToastProvider>
+    </ErrorBoundary>
   );
 }
 
@@ -213,20 +231,28 @@ function Shell() {
           <div className="empty">unable to load clusters: {bootErr}</div>
         ) : !cluster ? (
           <div className="empty">no clusters configured</div>
-        ) : tab === "servers" ? (
-          <ServersView cluster={cluster} refreshKey={refreshKey} />
-        ) : tab === "accounts" ? (
-          <AccountsView cluster={cluster} />
-        ) : tab === "jetstream" ? (
-          <JetStreamView cluster={cluster} refreshKey={refreshKey} />
-        ) : tab === "health" ? (
-          <HealthView cluster={cluster} refreshKey={refreshKey} />
-        ) : tab === "topology" ? (
-          <TopologyView cluster={cluster} refreshKey={refreshKey} />
-        ) : tab === "trends" ? (
-          <TrendView cluster={cluster} refreshKey={refreshKey} />
         ) : (
-          <TapView key={cluster} cluster={cluster} />
+          // A new tab starts with a fresh boundary and a cluster switch clears
+          // the error, so an error in one view does not stick to the next.
+          <ErrorBoundary key={tab} resetKey={cluster} label={`The ${tab} tab`}>
+            <Suspense fallback={<div className="spinner">loading {tab}…</div>}>
+              {tab === "servers" ? (
+                <ServersView cluster={cluster} refreshKey={refreshKey} />
+              ) : tab === "accounts" ? (
+                <AccountsView cluster={cluster} />
+              ) : tab === "jetstream" ? (
+                <JetStreamView cluster={cluster} refreshKey={refreshKey} />
+              ) : tab === "health" ? (
+                <HealthView cluster={cluster} refreshKey={refreshKey} />
+              ) : tab === "topology" ? (
+                <TopologyView cluster={cluster} refreshKey={refreshKey} />
+              ) : tab === "trends" ? (
+                <TrendView cluster={cluster} refreshKey={refreshKey} />
+              ) : (
+                <TapView key={cluster} cluster={cluster} />
+              )}
+            </Suspense>
+          </ErrorBoundary>
         )}
       </main>
       <Footer />

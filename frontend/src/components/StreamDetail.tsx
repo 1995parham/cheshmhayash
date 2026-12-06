@@ -1,12 +1,18 @@
 import { Crown, Eraser, Pencil, Trash2, X } from "lucide-react";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { api } from "../api";
 import { bytes, duration, iso, num } from "../fmt";
 import { useCanWrite } from "../state/access";
 import { useToast } from "../state/toast";
 import type { AggregatedOverview, AggregatedStream } from "../types";
 import { useConfirm } from "./ConfirmDialog";
-import { StreamEditor } from "./StreamEditor";
+import { ErrorBoundary } from "./ErrorBoundary";
+
+// The editor pulls in CodeMirror, the largest part of the bundle, so it
+// loads only when someone opens it.
+const StreamEditor = lazy(() =>
+  import("./StreamEditor").then((m) => ({ default: m.StreamEditor })),
+);
 
 interface Props {
   cluster: string;
@@ -234,16 +240,20 @@ export function StreamDetail({
       </section>
 
       {editing ? (
-        <StreamEditor
-          cluster={cluster}
-          stream={streamName}
-          initialConfig={cfg}
-          onClose={() => setEditing(false)}
-          onSaved={() => {
-            setEditing(false);
-            onUpdated();
-          }}
-        />
+        <ErrorBoundary label="The stream editor">
+          <Suspense fallback={<div className="spinner">loading editor…</div>}>
+            <StreamEditor
+              cluster={cluster}
+              stream={streamName}
+              initialConfig={cfg}
+              onClose={() => setEditing(false)}
+              onSaved={() => {
+                setEditing(false);
+                onUpdated();
+              }}
+            />
+          </Suspense>
+        </ErrorBoundary>
       ) : null}
     </>
   );
