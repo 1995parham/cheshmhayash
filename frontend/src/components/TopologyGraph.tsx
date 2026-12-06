@@ -1,5 +1,5 @@
 import { Crown } from "lucide-react";
-import { useMemo, useState } from "react";
+import { type KeyboardEvent, useMemo, useState } from "react";
 
 // A clean SVG visualization of raft-group placement across servers.
 // Servers sit around a circle; each raft group is drawn as a translucent
@@ -22,7 +22,7 @@ interface Props {
   selectedServer?: string | null;
   selectedGroup?: string | null;
   onSelectServer?: (name: string | null) => void;
-  onSelectGroup?: (label: string | null) => void;
+  onSelectGroup?: (id: string | null) => void;
 }
 
 const COLORS = {
@@ -64,7 +64,7 @@ export function TopologyGraph({
   // stream lights up its leader and replicas, a selected server lights
   // up the groups (streams) that depend on it.
   function isHighlighted(g: GraphRaftGroup): boolean {
-    if (selectedGroup) return selectedGroup === g.label;
+    if (selectedGroup) return selectedGroup === g.id;
     if (selectedServer) return g.members.includes(selectedServer);
     if (hoverGroup) return hoverGroup === g.id;
     if (hoverServer) return g.members.includes(hoverServer);
@@ -150,7 +150,7 @@ export function TopologyGraph({
                 highlighted={hi}
                 dimmed={!!dim}
                 onHover={(on) => setHoverGroup(on ? g.id : null)}
-                onClick={() => onSelectGroup?.(selectedGroup === g.label ? null : g.label)}
+                onClick={() => onSelectGroup?.(selectedGroup === g.id ? null : g.id)}
               />
             );
           })}
@@ -264,6 +264,8 @@ function ServerNode({
       onMouseEnter={() => onHover(true)}
       onMouseLeave={() => onHover(false)}
       onClick={onClick}
+      onKeyDown={activate(onClick)}
+      tabIndex={0}
       role="button"
       aria-label={`server ${name}: ${ledCount} leaders of ${memberCount} memberships`}
       aria-pressed={selected}
@@ -362,6 +364,8 @@ function RaftPolygon({
 
   const a11y = {
     onClick,
+    onKeyDown: activate(onClick),
+    tabIndex: 0,
     role: "button",
     "aria-label": `${group.kind} ${group.label}: leader ${group.leader ?? "none"}, replicas ${group.members.join(", ")}`,
     "aria-pressed": highlighted,
@@ -473,3 +477,14 @@ function shortName(s: string): string {
 
 // Re-export Crown so it doesn't get tree-shaken away if used only here later.
 export { Crown };
+
+// activate makes Enter and Space run a click handler, as they do on a
+// <button>, for the SVG groups that act as buttons.
+function activate(onClick: () => void) {
+  return (e: KeyboardEvent<SVGElement>) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      onClick();
+    }
+  };
+}

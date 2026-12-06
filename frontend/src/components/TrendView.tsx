@@ -27,6 +27,13 @@ const POLL_MS = 15_000;
 const PENDING_COLOR = "#6ea8fe";
 const ACK_COLOR = "#f3b760";
 
+// A detail fetched for one consumer or stream, keyed by what it is for, so
+// a response for an earlier pick is never shown under a later one.
+type Fetched<T> = { key: string; data: T } | { key: string; error: string };
+
+// rate formats a signed per-minute rate.
+const rate = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(1)}/min`;
+
 // TrendView charts the bounded 15-minute overview history: the top
 // consumers by backlog growth (with pending vs ack-pending detail),
 // stream storage trends and per-server API activity. Cluster context and
@@ -43,20 +50,27 @@ export function TrendView({ cluster, refreshKey }: Props) {
   const [pickedId, setPickedId] = useState<string | null>(null);
   const [wantScroll, setWantScroll] = useState(false);
   const detailRef = useRef<HTMLDivElement | null>(null);
-  const [detail, setDetail] = useState<ConsumerHistoryReport | null>(null);
+  const [detail, setDetail] = useState<Fetched<ConsumerHistoryReport> | null>(null);
   const [streamPick, setStreamPick] = useState<{ account: string; stream: string } | null>(null);
-  const [streamDetail, setStreamDetail] = useState<StreamHistoryReport | null>(null);
+  const [streamDetail, setStreamDetail] = useState<Fetched<StreamHistoryReport> | null>(null);
+
+  // The cluster on screen. A poll that was started for another cluster
+  // resolves after a switch, and must not show its data under this one.
+  const shown = useRef(cluster);
+  shown.current = cluster;
 
   const load = useCallback(() => {
     setLoading(true);
     Promise.all([api.jsHistory(cluster), api.jsHistoryServers(cluster)])
       .then(([rep, srv]) => {
+        if (shown.current !== cluster) return;
         setReport(rep);
         setServers(srv);
         setErr(null);
         setDisabled(false);
       })
       .catch((e: ApiError) => {
+        if (shown.current !== cluster) return;
         if (e.status === 503) {
           setDisabled(true);
           setErr(null);
@@ -64,7 +78,7 @@ export function TrendView({ cluster, refreshKey }: Props) {
           setErr(e.message);
         }
       })
-      .finally(() => setLoading(false));
+      .finally(() => shown.current === cluster && setLoading(false));
   }, [cluster]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: refreshKey is the manual refresh trigger.
@@ -103,15 +117,19 @@ export function TrendView({ cluster, refreshKey }: Props) {
       setDetail(null);
       return;
     }
+    const key = `${cluster}\u0000${activeAccount}\u0000${activeStream}\u0000${activeConsumer}`;
     let cancelled = false;
     api
       .jsHistoryConsumer(cluster, activeAccount, activeStream, activeConsumer)
-      .then((d) => !cancelled && setDetail(d))
-      .catch(() => !cancelled && setDetail(null));
+      .then((data) => !cancelled && setDetail({ key, data }))
+      .catch((e: ApiError) => !cancelled && setDetail({ key, error: e.message }));
     return () => {
       cancelled = true;
     };
   }, [cluster, activeAccount, activeStream, activeConsumer, report]);
+  const detailKey = active
+    ? `${cluster}\u0000${active.account}\u0000${active.stream}\u0000${active.consumer}`
+    : null;
 
   // A deliberate click on "detail" brings the panel into view — the
   // table can be taller than the viewport, and a change below the fold
@@ -123,21 +141,27 @@ export function TrendView({ cluster, refreshKey }: Props) {
     }
   }, [wantScroll, activeKey]);
 
-  // Load the picked stream's storage trend.
+  // Load the picked stream's storage trend; refetched with every report
+  // so the chart tracks the same window as the rest of the tab.
+  const streamKey = streamPick
+    ? `${cluster}\u0000${streamPick.account}\u0000${streamPick.stream}`
+    : null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: report is the poll trigger.
   useEffect(() => {
-    if (!streamPick) {
+    if (!streamPick || !streamKey) {
       setStreamDetail(null);
       return;
     }
+    const key = streamKey;
     let cancelled = false;
     api
       .jsHistoryStream(cluster, streamPick.account, streamPick.stream)
-      .then((d) => !cancelled && setStreamDetail(d))
-      .catch(() => !cancelled && setStreamDetail(null));
+      .then((data) => !cancelled && setStreamDetail({ key, data }))
+      .catch((e: ApiError) => !cancelled && setStreamDetail({ key, error: e.message }));
     return () => {
       cancelled = true;
     };
-  }, [cluster, streamPick]);
+  }, [cluster, streamPick, streamKey, report]);
 
   const streamOptions = useMemo(() => {
     const out: { account: string; stream: string; label: string }[] = [];
@@ -148,6 +172,12 @@ export function TrendView({ cluster, refreshKey }: Props) {
     }
     return out.sort((x, y) => (x.label < y.label ? -1 : 1));
   }, [overview]);
+  const streamIndex = streamPick
+    ? streamOptions.findIndex(
+        (o) => o.account === streamPick.account && o.stream === streamPick.stream,
+      )
+    : -1;
+  const shownStream = streamDetail && streamDetail.key === streamKey ? streamDetail : null;
 
   if (disabled) {
     return (
@@ -215,7 +245,7 @@ export function TrendView({ cluster, refreshKey }: Props) {
                     ) : null}
                   </td>
                   <td title="backlog growth per minute (pending + ack-pending)">
-                    +{g.backlog_per_min.toFixed(1)}/min
+                    {rate(g.backlog_per_min)}
                   </td>
                   <td>{num(g.pending)}</td>
                   <td>{num(g.ack_pending)}</td>
@@ -239,7 +269,13 @@ export function TrendView({ cluster, refreshKey }: Props) {
       )}
 
       <div ref={detailRef}>
-        {active ? <ConsumerDetail cluster={cluster} growth={active} detail={detail} /> : null}
+        {active ? (
+          <ConsumerDetail
+            cluster={cluster}
+            growth={active}
+            detail={detail && detail.key === detailKey ? detail : null}
+          />
+        ) : null}
       </div>
 
       <h4 style={{ margin: "22px 0 6px" }}>Stream storage trend</h4>
@@ -247,15 +283,15 @@ export function TrendView({ cluster, refreshKey }: Props) {
         <div className="row-toolbar">
           <select
             className="select-pill"
-            value={streamPick ? `${streamPick.account}/${streamPick.stream}` : ""}
+            value={streamIndex >= 0 ? String(streamIndex) : ""}
             onChange={(e) => {
-              const [account, stream] = e.target.value.split("/");
-              setStreamPick(e.target.value ? { account, stream } : null);
+              const o = e.target.value === "" ? undefined : streamOptions[Number(e.target.value)];
+              setStreamPick(o ? { account: o.account, stream: o.stream } : null);
             }}
           >
             <option value="">pick a stream…</option>
-            {streamOptions.map((o) => (
-              <option key={o.label} value={o.label}>
+            {streamOptions.map((o, i) => (
+              <option key={o.label} value={String(i)}>
                 {o.label}
               </option>
             ))}
@@ -264,17 +300,19 @@ export function TrendView({ cluster, refreshKey }: Props) {
       ) : (
         <div className="muted">no streams in the live overview</div>
       )}
-      {streamDetail ? (
+      {shownStream && "error" in shownStream ? (
+        <div className="muted">storage trend unavailable: {shownStream.error}</div>
+      ) : shownStream ? (
         <LineChart
-          title={`${streamDetail.account}/${streamDetail.stream} — storage`}
+          title={`${shownStream.data.account}/${shownStream.data.stream} — storage`}
           series={[
             {
               label: "bytes",
               color: "#7cdcb6",
-              points: streamDetail.storage.points.map((p): [number, number] => [p[0], p[2]]),
+              points: shownStream.data.storage.points.map((p): [number, number] => [p[0], p[2]]),
             },
           ]}
-          resets={streamDetail.storage.resets}
+          resets={shownStream.data.storage.resets}
           formatY={bytes}
           emptyText="no samples for this stream in the window yet"
         />
@@ -350,7 +388,7 @@ function ConsumerDetail({
 }: {
   cluster: string;
   growth: HistoryGrowth;
-  detail: ConsumerHistoryReport | null;
+  detail: Fetched<ConsumerHistoryReport> | null;
 }) {
   return (
     <div className="trend-detail">
@@ -358,27 +396,29 @@ function ConsumerDetail({
         {growth.account}/{growth.stream} → {growth.consumer}
       </h5>
       <p className="muted" style={{ margin: "2px 0 8px" }}>
-        pending +{growth.pending_per_min.toFixed(1)}/min · ack-pending +
-        {growth.ack_pending_per_min.toFixed(1)}/min · observed{" "}
-        {duration(growth.observed_seconds * 1e9)} on {growth.points} samples · cluster {cluster}
+        pending {rate(growth.pending_per_min)} · ack-pending {rate(growth.ack_pending_per_min)} ·
+        observed {duration(growth.observed_seconds * 1e9)} on {growth.points} samples · cluster{" "}
+        {cluster}
       </p>
-      {detail ? (
+      {detail && "error" in detail ? (
+        <div className="muted">trend unavailable: {detail.error}</div>
+      ) : detail ? (
         <LineChart
           title="pending vs ack-pending"
           series={[
             {
               label: "pending",
               color: PENDING_COLOR,
-              points: detail.backlog.points.map((p): [number, number] => [p[0], p[1]]),
+              points: detail.data.backlog.points.map((p): [number, number] => [p[0], p[1]]),
             },
             {
               label: "ack-pending",
               color: ACK_COLOR,
               dashed: true,
-              points: detail.backlog.points.map((p): [number, number] => [p[0], p[2]]),
+              points: detail.data.backlog.points.map((p): [number, number] => [p[0], p[2]]),
             },
           ]}
-          resets={detail.backlog.resets}
+          resets={detail.data.backlog.resets}
           formatY={(v) => num(v)}
           emptyText="no samples for this consumer in the window yet"
         />
