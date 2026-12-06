@@ -155,6 +155,10 @@ config.yaml`; env overrides `CHESHMHAYASH_OPS_<SECTION>__<KEY>`). Invariants:
   each consumer against live state and applies the `ops/protect` veto
   (consumers owned by NACK, Terraform or GitOps). Never add a deletion path
   around it. Deletes use raw `$JS.API.CONSUMER.DELETE` (leading-dash names).
+  A nil `*protect.Protector` applies the default rules, never none. The
+  dashboard's consumer `DELETE` and the MCP `consumer_delete` are single
+  deletes outside `Apply`; they still check `protect.InfoReason` (default
+  rules) and refuse with 409 / a tool error, with no override.
 - **`bot serve` is single-writer** (scheduler, file store, audit log): the
   chart's `bot.*` workload is one replica with `Recreate`. Its HTTP
   listener uses echo v5; `signing_key` is both the slash-command token and

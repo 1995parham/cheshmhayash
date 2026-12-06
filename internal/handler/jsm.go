@@ -2,14 +2,18 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/1995parham/cheshmhayash/internal/history"
 	"github.com/1995parham/cheshmhayash/internal/natsx"
+	"github.com/1995parham/cheshmhayash/internal/ops/protect"
 )
 
 type jsm struct {
@@ -371,6 +375,11 @@ func (j *jsm) consumerStepdown(w http.ResponseWriter, r *http.Request) {
 	writeRaw(w, out)
 }
 
+// deleteConsumer applies the ops/protect veto with the default rules before
+// it deletes: a consumer that NACK, Terraform or GitOps owns is refused with
+// 409 and the reason. There is no override; such a consumer is deleted where
+// it is declared. The serve process does not load the ops YAML, so custom
+// metadata keys and patterns apply only to the operations commands.
 func (j *jsm) deleteConsumer(w http.ResponseWriter, r *http.Request) {
 	if !requireConfirm(w, r) {
 		return
@@ -379,7 +388,32 @@ func (j *jsm) deleteConsumer(w http.ResponseWriter, r *http.Request) {
 	if c == nil {
 		return
 	}
-	out, err := c.DeleteConsumer(r.PathValue("stream"), r.PathValue("consumer"))
+	stream, consumer := r.PathValue("stream"), r.PathValue("consumer")
+	info, err := c.ConsumerInfo(stream, consumer)
+	if err != nil {
+		upstreamError(w, j.log, err)
+		return
+	}
+	reason, err := new(protect.Protector).InfoReason(stream, consumer, info)
+	var apiErr *nats.APIError
+	switch {
+	case errors.As(err, &apiErr):
+		// The JetStream error (consumer not found, …) passes through as
+		// every other NATS reply does; nothing was deleted.
+		writeRaw(w, info)
+		return
+	case err != nil:
+		upstreamError(w, j.log, err)
+		return
+	case reason != "":
+		j.log.Warn("refused protected consumer delete", "cluster", r.PathValue("cluster"),
+			"stream", stream, "consumer", consumer, "reason", reason)
+		writeJSON(w, http.StatusConflict, apiError{
+			Message: fmt.Sprintf("consumer %s/%s is protected: %s; delete it where it is declared", stream, consumer, reason),
+		})
+		return
+	}
+	out, err := c.DeleteConsumer(stream, consumer)
 	if err != nil {
 		upstreamError(w, j.log, err)
 		return

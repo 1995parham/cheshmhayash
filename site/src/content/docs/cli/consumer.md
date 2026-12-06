@@ -143,3 +143,5 @@ spec:
 ```
 
 A value of `false`, `no`, `0` or `off` removes the protection for one consumer.
+
+The dashboard's consumer delete (`DELETE …/consumers/{con}`) and the MCP tool `consumer_delete` refuse protected consumers too. They answer `409 Conflict` (MCP: a tool error) with the reason, and there is no override: delete such a consumer where it is declared. They apply only the default rule, `cheshmhayash.io/managed`, because the dashboard and the MCP server do not read the ops config.

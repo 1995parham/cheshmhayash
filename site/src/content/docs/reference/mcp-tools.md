@@ -35,7 +35,7 @@ Registered only with `mcp --write` (`CHESHMHAYASH_MCP_WRITE=1`). Most of them al
 | `stream_update` | `cluster`, `stream`, `config` | Sends a full `StreamConfig`. NATS refuses partial updates, and some fields (storage, retention) cannot change without a new stream. |
 | `stream_purge` | `cluster`, `stream`, `confirm` | Removes every message. The config and the consumers stay. |
 | `stream_delete` | `cluster`, `stream`, `confirm` | Deletes a stream. This cannot be undone. |
-| `consumer_delete` | `cluster`, `stream`, `consumer`, `confirm` | Deletes a consumer. |
+| `consumer_delete` | `cluster`, `stream`, `consumer`, `confirm` | Deletes a consumer. A consumer with the metadata `cheshmhayash.io/managed` is refused with the reason (see [protected consumers](/cheshmhayash/cli/consumer/#protected-consumers)). |
 | `meta_stepdown` | `cluster`, `confirm` | Forces the JetStream meta leader to step down. Useful before you drain its node. |
 | `stream_stepdown` | `cluster`, `stream`, `confirm` | Forces a stream's Raft leader to step down. Useful only on replicated streams. |
 | `consumer_stepdown` | `cluster`, `stream`, `consumer`, `confirm` | Forces a consumer's Raft leader to step down. |
