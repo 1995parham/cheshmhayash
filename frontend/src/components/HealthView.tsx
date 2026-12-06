@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { type ApiError, api } from "../api";
 import { duration, num } from "../fmt";
 import { useOverviewStream } from "../hooks/useOverviewStream";
+import { usePoll } from "../hooks/usePoll";
 import type {
   HealthFinding,
   HealthKind,
@@ -72,24 +73,25 @@ export function HealthView({ cluster, refreshKey }: Props) {
   const [query, setQuery] = useState("");
   const [openStream, setOpenStream] = useState<{ account: string; stream: string } | null>(null);
 
-  const load = useCallback(() => {
-    setLoading(true);
-    api
-      .health(cluster, minIdle, minPending)
-      .then((r) => {
-        setReport(r);
-        setErr(null);
-      })
-      .catch((e: ApiError) => setErr(e.message))
-      .finally(() => setLoading(false));
-  }, [cluster, minIdle, minPending]);
+  const load = useCallback(
+    (signal: AbortSignal) => {
+      setLoading(true);
+      api
+        .health(cluster, minIdle, minPending, signal)
+        .then((r) => {
+          if (signal.aborted) return;
+          setReport(r);
+          setErr(null);
+        })
+        .catch((e: ApiError) => !signal.aborted && setErr(e.message))
+        .finally(() => !signal.aborted && setLoading(false));
+    },
+    [cluster, minIdle, minPending],
+  );
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: refreshKey is the manual refresh trigger.
-  useEffect(() => {
-    load();
-    const t = window.setInterval(load, POLL_MS);
-    return () => window.clearInterval(t);
-  }, [load, refreshKey]);
+  // reloads bumps after a stream is changed here, to fetch at once.
+  const [reloads, setReloads] = useState(0);
+  usePoll(load, POLL_MS, `${refreshKey}:${reloads}`);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: cluster is an intentional reset trigger.
   useEffect(() => {
@@ -237,7 +239,7 @@ export function HealthView({ cluster, refreshKey }: Props) {
           onClose={() => setOpenStream(null)}
           onUpdated={() => {
             setOpenStream(null);
-            load();
+            setReloads((n) => n + 1);
           }}
         />
       ) : null}

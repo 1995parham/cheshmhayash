@@ -157,13 +157,15 @@ function Endpoint({ cluster, id, ep }: { cluster: string; id: string; ep: Subtab
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
+    const ctl = new AbortController();
     setLoading(true);
     setErr(null);
     api
-      .server<unknown>(cluster, id, ep)
-      .then((d) => setData(d))
-      .catch((e: Error) => setErr(e.message))
-      .finally(() => setLoading(false));
+      .server<unknown>(cluster, id, ep, ctl.signal)
+      .then((d) => !ctl.signal.aborted && setData(d))
+      .catch((e: Error) => !ctl.signal.aborted && setErr(e.message))
+      .finally(() => !ctl.signal.aborted && setLoading(false));
+    return () => ctl.abort();
   }, [cluster, id, ep]);
 
   if (loading) return <div className="spinner">loading {ep}…</div>;

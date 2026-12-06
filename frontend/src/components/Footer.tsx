@@ -23,19 +23,17 @@ export function Footer() {
   const [version, setVersion] = useState<string | null>(null);
 
   useEffect(() => {
-    let cancelled = false;
+    const ctl = new AbortController();
     api
-      .version()
+      .version(ctl.signal)
       .then((v) => {
-        if (!cancelled) setVersion(v.version);
+        if (!ctl.signal.aborted) setVersion(v.version);
       })
       .catch(() => {
         // Best-effort — a missing version line is preferable to a noisy
         // error in the footer.
       });
-    return () => {
-      cancelled = true;
-    };
+    return () => ctl.abort();
   }, []);
 
   return (

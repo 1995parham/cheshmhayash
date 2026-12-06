@@ -73,13 +73,16 @@ function Shell() {
 
   useEffect(() => {
     if (!canFetch) return;
+    const ctl = new AbortController();
     api
-      .clusters()
+      .clusters(ctl.signal)
       .then((names) => {
+        if (ctl.signal.aborted) return;
         setClusters(names);
         setCluster(names[0] ?? null);
       })
-      .catch((e: ApiError) => setBootErr(e.message));
+      .catch((e: ApiError) => !ctl.signal.aborted && setBootErr(e.message));
+    return () => ctl.abort();
   }, [canFetch]);
 
   const refresh = useCallback(() => setRefreshKey((n) => n + 1), []);

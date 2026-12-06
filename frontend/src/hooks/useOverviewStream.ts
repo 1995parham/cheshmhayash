@@ -24,7 +24,8 @@ const initial: State = {
 // via EventSource. EventSource auto-reconnects on transport errors, so
 // our error path is just "remember it and update the indicator". When
 // the stream isn't available (legacy backend) we fall back to a single
-// fetch + a 15s polling loop so the UI still works.
+// fetch + a 15s polling loop so the UI still works; the loop pauses while
+// the page is hidden.
 export function useOverviewStream(cluster: string, refreshKey: number): State {
   const [state, setState] = useState<State>(initial);
   const fallbackTimer = useRef<number | undefined>(undefined);
@@ -55,17 +56,40 @@ export function useOverviewStream(cluster: string, refreshKey: number): State {
       }
     }
 
+    // Backend doesn't have the streaming endpoint (or it 5xx'd).
+    // One-shot fetch then poll every 15s while the page is visible.
+    const ctl = new AbortController();
+    let polling = false;
+    const tick = () => {
+      api
+        .jsOverview(cluster, ctl.signal)
+        .then(ingest)
+        .catch((e: ApiError) => !cancelled && setStatus("error", e.message));
+    };
+    function startTimer() {
+      if (fallbackTimer.current === undefined) {
+        fallbackTimer.current = window.setInterval(tick, 15_000);
+      }
+    }
+    function stopTimer() {
+      window.clearInterval(fallbackTimer.current);
+      fallbackTimer.current = undefined;
+    }
+    function onVisibility() {
+      if (!polling) return;
+      if (document.hidden) {
+        stopTimer();
+      } else {
+        tick();
+        startTimer();
+      }
+    }
+    document.addEventListener("visibilitychange", onVisibility);
+
     function startPolling() {
-      // Backend doesn't have the streaming endpoint (or it 5xx'd).
-      // One-shot fetch then poll at refreshKey-ish cadence.
-      const tick = () => {
-        api
-          .jsOverview(cluster)
-          .then(ingest)
-          .catch((e: ApiError) => setStatus("error", e.message));
-      };
+      polling = true;
       tick();
-      fallbackTimer.current = window.setInterval(tick, 15_000);
+      if (!document.hidden) startTimer();
       setStatus("stale"); // we have data but we're not streaming
     }
 
@@ -95,7 +119,7 @@ export function useOverviewStream(cluster: string, refreshKey: number): State {
         if (es.readyState === EventSource.CLOSED) {
           setStatus("closed", "stream closed by server");
           // Drop to polling so the UI doesn't go stale.
-          if (!fallbackTimer.current) startPolling();
+          if (!polling) startPolling();
         } else {
           setStatus("connecting", "reconnecting");
         }
@@ -106,11 +130,10 @@ export function useOverviewStream(cluster: string, refreshKey: number): State {
 
     return () => {
       cancelled = true;
+      ctl.abort();
       if (es) es.close();
-      if (fallbackTimer.current) {
-        window.clearInterval(fallbackTimer.current);
-        fallbackTimer.current = undefined;
-      }
+      stopTimer();
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [cluster, refreshKey]);
 

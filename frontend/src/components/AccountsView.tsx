@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 
 const ENDPOINTS = ["INFO", "CONNZ", "LEAFZ", "SUBSZ", "JSZ"] as const;
@@ -13,22 +13,36 @@ export function AccountsView({ cluster }: Props) {
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState<unknown>(null);
   const [err, setErr] = useState<string | null>(null);
+  const inflight = useRef<AbortController | null>(null);
+
+  // A cluster switch drops the reply on screen and the query in flight:
+  // both belong to the old cluster.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: cluster is the intentional reset trigger.
+  useEffect(() => {
+    setData(null);
+    setErr(null);
+    setLoading(false);
+    return () => inflight.current?.abort();
+  }, [cluster]);
 
   async function go() {
     if (!account.trim()) {
       setErr("enter an account name");
       return;
     }
+    inflight.current?.abort();
+    const ctl = new AbortController();
+    inflight.current = ctl;
     setLoading(true);
     setErr(null);
     setData(null);
     try {
-      const r = await api.account(cluster, account.trim(), ep);
-      setData(r);
+      const r = await api.account(cluster, account.trim(), ep, ctl.signal);
+      if (!ctl.signal.aborted) setData(r);
     } catch (e) {
-      setErr((e as Error).message);
+      if (!ctl.signal.aborted) setErr((e as Error).message);
     } finally {
-      setLoading(false);
+      if (!ctl.signal.aborted) setLoading(false);
     }
   }
 

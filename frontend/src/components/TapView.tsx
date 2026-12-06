@@ -41,14 +41,19 @@ export function TapView({ cluster }: Props) {
   const abort = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    tapConfig()
+    const ctl = new AbortController();
+    tapConfig(ctl.signal)
       .then((c) => {
+        if (ctl.signal.aborted) return;
         setCfg(c);
         setSubject((s) => s || (c.allow[0] ?? ""));
       })
-      .catch((e: ApiError) =>
-        setCfgErr(e.status === 404 ? "off" : e.message || `HTTP ${e.status}`),
+      .catch(
+        (e: ApiError) =>
+          !ctl.signal.aborted &&
+          setCfgErr(e.status === 404 ? "off" : e.message || `HTTP ${e.status}`),
       );
+    return () => ctl.abort();
   }, []);
 
   // A cluster change or leaving the tab stops a running tap; the accounts

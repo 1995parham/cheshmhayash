@@ -17,13 +17,16 @@ export function ServersView({ cluster, refreshKey }: Props) {
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: refreshKey is an intentional retrigger signal — bumping it re-runs the fetch even though the body doesn't read it.
   useEffect(() => {
+    // The abort drops the reply of a cluster the user has left.
+    const ctl = new AbortController();
     setLoading(true);
     setErr(null);
     api
-      .ping(cluster)
-      .then((r) => setReplies(r))
-      .catch((e: ApiError) => setErr(e.message))
-      .finally(() => setLoading(false));
+      .ping(cluster, ctl.signal)
+      .then((r) => !ctl.signal.aborted && setReplies(r))
+      .catch((e: ApiError) => !ctl.signal.aborted && setErr(e.message))
+      .finally(() => !ctl.signal.aborted && setLoading(false));
+    return () => ctl.abort();
   }, [cluster, refreshKey]);
 
   const totals = useMemo(() => {

@@ -31,16 +31,28 @@ export class ApiError extends Error {
   }
 }
 
-async function readBody(r: Response): Promise<unknown> {
+// readBody returns an error reply's body: the parsed JSON when it is
+// JSON, else the plain text. The body is read once, as text, because a
+// Response body can be consumed only once.
+export async function readBody(r: Response): Promise<unknown> {
+  const text = await r.text();
   try {
-    return await r.json();
+    return JSON.parse(text);
   } catch {
-    return await r.text();
+    return text;
   }
 }
 
-async function http<T>(method: string, url: string, body?: unknown): Promise<T> {
-  const init: RequestInit = { method };
+// http sends one request. Pass the signal of an AbortController to drop
+// the request when the view that asked for it goes away or its inputs
+// change, so an old reply cannot overwrite a newer one.
+async function http<T>(
+  method: string,
+  url: string,
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
+  const init: RequestInit = { method, signal };
   if (body !== undefined) {
     init.headers = { "Content-Type": "application/json" };
     init.body = JSON.stringify(body);
@@ -54,15 +66,23 @@ const enc = encodeURIComponent;
 
 // ---- Admin --------------------------------------------------------------
 export const api = {
-  version: () => http<{ version: string }>("GET", "/api/version"),
-  clusters: () => http<string[]>("GET", "/api/admin/clusters"),
-  ping: (c: string) => http<PingReply[]>("GET", `/api/admin/clusters/${enc(c)}/servers`),
+  version: (signal?: AbortSignal) =>
+    http<{ version: string }>("GET", "/api/version", undefined, signal),
+  clusters: (signal?: AbortSignal) =>
+    http<string[]>("GET", "/api/admin/clusters", undefined, signal),
+  ping: (c: string, signal?: AbortSignal) =>
+    http<PingReply[]>("GET", `/api/admin/clusters/${enc(c)}/servers`, undefined, signal),
   pingEndpoint: <T = unknown>(c: string, ep: string) =>
     http<T[]>("GET", `/api/admin/clusters/${enc(c)}/servers/${ep}`),
-  server: <T = unknown>(c: string, id: string, ep: string) =>
-    http<T>("GET", `/api/admin/clusters/${enc(c)}/servers/${enc(id)}/${ep}`),
-  account: <T = unknown>(c: string, acct: string, ep: string) =>
-    http<T[]>("GET", `/api/admin/clusters/${enc(c)}/accounts/${enc(acct)}/${ep}`),
+  server: <T = unknown>(c: string, id: string, ep: string, signal?: AbortSignal) =>
+    http<T>("GET", `/api/admin/clusters/${enc(c)}/servers/${enc(id)}/${ep}`, undefined, signal),
+  account: <T = unknown>(c: string, acct: string, ep: string, signal?: AbortSignal) =>
+    http<T[]>(
+      "GET",
+      `/api/admin/clusters/${enc(c)}/accounts/${enc(acct)}/${ep}`,
+      undefined,
+      signal,
+    ),
   reload: (c: string, id: string) =>
     http<unknown>("POST", `/api/admin/clusters/${enc(c)}/servers/${enc(id)}/actions/reload`),
   lameDuck: (c: string, id: string) =>
@@ -71,10 +91,12 @@ export const api = {
     http<unknown>("POST", `/api/admin/clusters/${enc(c)}/servers/${enc(id)}/actions/kick`, { cid }),
 
   // ---- JSM -------------------------------------------------------------
-  jsOverview: (c: string) =>
+  jsOverview: (c: string, signal?: AbortSignal) =>
     http<{ server: { name: string }; data: JszData }[]>(
       "GET",
       `/api/jsm/clusters/${enc(c)}/overview`,
+      undefined,
+      signal,
     ),
   jsOverviewLive: (c: string) =>
     http<{ server: { name: string }; data: JszData }[]>(
@@ -82,10 +104,12 @@ export const api = {
       `/api/jsm/clusters/${enc(c)}/overview?live=true`,
     ),
   jsOverviewStreamURL: (c: string) => `/api/jsm/clusters/${enc(c)}/overview/stream`,
-  health: (c: string, minIdle: string, minPending: number) =>
+  health: (c: string, minIdle: string, minPending: number, signal?: AbortSignal) =>
     http<HealthReport>(
       "GET",
       `/api/jsm/clusters/${enc(c)}/health?min_idle=${enc(minIdle)}&min_pending=${minPending}`,
+      undefined,
+      signal,
     ),
   streams: (c: string, offset = 0) =>
     http<unknown>("GET", `/api/jsm/clusters/${enc(c)}/streams?offset=${offset}`),
@@ -123,18 +147,34 @@ export const api = {
     ),
 
   // ---- Overview history (bounded trends; reads backend memory only) -----
-  jsHistory: (c: string) => http<HistoryReport>("GET", `/api/jsm/clusters/${enc(c)}/history`),
-  jsHistoryServers: (c: string) =>
-    http<ServersHistoryReport>("GET", `/api/jsm/clusters/${enc(c)}/history/servers`),
-  jsHistoryStream: (c: string, account: string, stream: string) =>
+  jsHistory: (c: string, signal?: AbortSignal) =>
+    http<HistoryReport>("GET", `/api/jsm/clusters/${enc(c)}/history`, undefined, signal),
+  jsHistoryServers: (c: string, signal?: AbortSignal) =>
+    http<ServersHistoryReport>(
+      "GET",
+      `/api/jsm/clusters/${enc(c)}/history/servers`,
+      undefined,
+      signal,
+    ),
+  jsHistoryStream: (c: string, account: string, stream: string, signal?: AbortSignal) =>
     http<StreamHistoryReport>(
       "GET",
       `/api/jsm/clusters/${enc(c)}/history/streams/${enc(stream)}?account=${enc(account)}`,
+      undefined,
+      signal,
     ),
-  jsHistoryConsumer: (c: string, account: string, stream: string, consumer: string) =>
+  jsHistoryConsumer: (
+    c: string,
+    account: string,
+    stream: string,
+    consumer: string,
+    signal?: AbortSignal,
+  ) =>
     http<ConsumerHistoryReport>(
       "GET",
       `/api/jsm/clusters/${enc(c)}/history/consumers/${enc(consumer)}?account=${enc(account)}&stream=${enc(stream)}`,
+      undefined,
+      signal,
     ),
 };
 
@@ -239,7 +279,8 @@ export function aggregateOverview(
 
 // ---- Live tap -------------------------------------------------------------
 
-export const tapConfig = () => http<TapConfig>("GET", "/api/tap/config");
+export const tapConfig = (signal?: AbortSignal) =>
+  http<TapConfig>("GET", "/api/tap/config", undefined, signal);
 
 // TapLogin is a NATS login typed in the Tap tab, used for one tap.
 export interface TapLogin {
@@ -281,17 +322,29 @@ export async function openTap(
   for (;;) {
     const { value, done } = await reader.read();
     if (done) return;
-    buf += value;
-    let cut = buf.indexOf("\n\n");
-    while (cut >= 0) {
-      dispatch(buf.slice(0, cut), h);
-      buf = buf.slice(cut + 2);
-      cut = buf.indexOf("\n\n");
-    }
+    const { frames, rest } = splitFrames(buf + value);
+    buf = rest;
+    for (const f of frames) dispatch(f, h);
   }
 }
 
-function dispatch(frame: string, h: TapHandlers) {
+// splitFrames cuts the complete SSE frames (each ends with a blank line)
+// off the front of buf and returns them with the incomplete rest.
+export function splitFrames(buf: string): { frames: string[]; rest: string } {
+  const frames: string[] = [];
+  let rest = buf;
+  let cut = rest.indexOf("\n\n");
+  while (cut >= 0) {
+    frames.push(rest.slice(0, cut));
+    rest = rest.slice(cut + 2);
+    cut = rest.indexOf("\n\n");
+  }
+  return { frames, rest };
+}
+
+// dispatch hands one SSE frame of a tap to its handler by event name.
+// A frame with no data (a heartbeat comment) is ignored.
+export function dispatch(frame: string, h: TapHandlers) {
   let event = "message";
   let data = "";
   for (const line of frame.split("\n")) {
