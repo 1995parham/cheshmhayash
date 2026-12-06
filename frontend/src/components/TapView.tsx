@@ -22,6 +22,8 @@ export function TapView({ cluster }: Props) {
   const [cfgErr, setCfgErr] = useState<string | null>(null);
   const [subject, setSubject] = useState("");
   const [type, setType] = useState("");
+  // The tap account to subscribe with; "" is the cluster's own login.
+  const [account, setAccount] = useState("");
   const [filter, setFilter] = useState("");
   const [messages, setMessages] = useState<TapMessage[]>([]);
   const [stats, setStats] = useState<TapStats | null>(null);
@@ -42,9 +44,13 @@ export function TapView({ cluster }: Props) {
       );
   }, []);
 
-  // A cluster change or leaving the tab stops a running tap.
+  // A cluster change or leaving the tab stops a running tap; the accounts
+  // belong to the cluster, so the pick resets too.
   // biome-ignore lint/correctness/useExhaustiveDependencies: cluster is the intentional trigger.
-  useEffect(() => () => abort.current?.abort(), [cluster]);
+  useEffect(() => {
+    setAccount("");
+    return () => abort.current?.abort();
+  }, [cluster]);
 
   function stop() {
     abort.current?.abort();
@@ -65,7 +71,7 @@ export function TapView({ cluster }: Props) {
     setNote(null);
     setPhase("live");
     try {
-      await openTap(cluster, subject.trim(), type.trim(), ctl.signal, {
+      await openTap(cluster, subject.trim(), type.trim(), account, ctl.signal, {
         onMessage: (m) => {
           if (pausedRef.current) return;
           setMessages((prev) => [m, ...prev].slice(0, KEEP));
@@ -103,6 +109,12 @@ export function TapView({ cluster }: Props) {
     return <div className="empty">The live tap needs the admin role.</div>;
   }
 
+  const login = cfg.clusters?.find((c) => c.name === cluster);
+  const accounts = login?.accounts ?? [];
+  const loginLabel = login?.login_account
+    ? `cluster login (${login.login_account})`
+    : "cluster login";
+
   const needle = filter.trim().toLowerCase();
   const shown = needle
     ? messages.filter(
@@ -130,6 +142,20 @@ export function TapView({ cluster }: Props) {
             <option key={a} value={a} />
           ))}
         </datalist>
+        <select
+          aria-label="account"
+          title="A tap sees only the messages of the account its login is in"
+          value={account}
+          onChange={(e) => setAccount(e.target.value)}
+          disabled={phase === "live"}
+        >
+          <option value="">{loginLabel}</option>
+          {accounts.map((a) => (
+            <option key={a} value={a}>
+              {a}
+            </option>
+          ))}
+        </select>
         <input
           aria-label="protobuf type"
           placeholder="type (optional), e.g. backend:ride.Accept"
@@ -172,6 +198,15 @@ export function TapView({ cluster }: Props) {
         ) : null}
         {" · "}limit {cfg.max_rate}/s, {Math.round(cfg.max_duration_seconds / 60)} min
         {cfg.allow.length ? ` · allowed: ${cfg.allow.join(", ")}` : ""}
+        {account === "" && login?.login_account ? (
+          <div className="tap-account-note">
+            Subscribing in account <code>{login.login_account}</code>: a tap sees only the messages
+            of the account its login is in.
+            {accounts.length > 0
+              ? " Pick a tap account to see another account's messages."
+              : " Add [[nats.tap_accounts]] to this cluster to tap another account."}
+          </div>
+        ) : null}
         {note ? <div className="tap-note">{note}</div> : null}
       </div>
 

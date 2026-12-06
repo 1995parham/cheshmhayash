@@ -184,10 +184,20 @@ max_taps = 10                # concurrent taps per dashboard process
 role = "admin"               # with auth on: "admin" (default) or "readonly"
 ```
 
-The connection's account decides what a tap can see: a cluster entry that
-uses the system account sees only `$SYS` subjects, so add a `[[nats]]`
-entry with an application user for the subjects you want to tap. In the
-chart, the same settings are `tap.*`.
+A subscription sees only the messages of the account its login is in, and
+the cluster's own login is usually the system account, which carries no
+application messages. So give the cluster a tap account per application
+account; the Tap tab lets you pick one:
+
+```toml
+[[nats.tap_accounts]]          # after the cluster's [[nats]] keys
+name = "apps"                  # shown in the Tap tab
+user = "tap"                   # a user of the application account
+password = "..."               # or creds_file; none means anonymous
+```
+
+In the chart, the same settings are `tap.*`, and a cluster takes
+`tapAccounts` with an `existingSecret` each.
 
 ## JetStream health
 

@@ -112,14 +112,19 @@ built SPA, then runs the Playwright suite in `frontend/e2e/` against it
 `playwright.config.ts`.
 
 Live tap — `[tap]` (off by default) registers `GET /api/tap/config` and
-`GET /api/tap/clusters/{c}/stream?subject=&type=` (SSE: `message`,
+`GET /api/tap/clusters/{c}/stream?subject=&type=&account=` (SSE: `message`,
 `stats`, `end`) in `internal/handler/tap.go`. It is bounded by `allow`
 (`schema.PatternCovers`), `max_rate`, `max_duration_seconds`, `max_taps`
 and `role` (admin by default when auth is on), logs every tap, and decodes
 with the same chain as `sub`; a `type` no schema source defines is a 400.
 `/api/tap/config` also returns the loaded schema sources (with their
 optional `repository` URL), the subject rules and the type header, which
-`TapView` shows so people know where a message definition lives. The SPA's
+`TapView` shows so people know where a message definition lives, and per
+cluster the account of its own login (`$SYS.REQ.USER.INFO`, cached) and
+its `[[nats.tap_accounts]]`. A subscription sees only its login's account,
+and the cluster login is usually `$SYS`, so `?account=` subscribes with a
+tap account's login instead (`natsx.Cluster.TapConn`, dialled lazily and
+kept; an unknown name is a 400). The SPA's
 `TapView` reads the stream with `fetch` (not EventSource) so refusals show
 their reason and nothing reconnects.
 
@@ -186,6 +191,12 @@ user = "admin"
 password = "•••"
 request_timeout_ms   = 5000
 discovery_timeout_ms = 1500
+
+# Optional — more logins for the live tap, one per application account
+# [[nats.tap_accounts]]
+# name = "apps"
+# user = "tap"
+# password = "•••"
 
 # Optional — chat webhooks (Slack/Mattermost/Matrix-via-hookshot)
 # [[notify]]

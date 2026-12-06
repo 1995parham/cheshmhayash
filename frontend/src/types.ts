@@ -336,6 +336,17 @@ export interface TapConfig {
   max_duration_seconds: number;
   can_tap: boolean;
   schemas: TapSchemas;
+  clusters: TapClusterLogin[];
+}
+
+// The accounts a tap on one cluster can subscribe in. A subscription sees
+// only the messages of the account its login is in.
+export interface TapClusterLogin {
+  name: string;
+  // The account of the cluster's own login; "" when the server did not say.
+  login_account: string;
+  // The cluster's tap accounts, by name.
+  accounts: string[];
 }
 
 export interface TapSchemas {

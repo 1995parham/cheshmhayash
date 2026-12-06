@@ -341,6 +341,17 @@ clusters:
     #     name: nats-admin-creds
     #     userKey: user
     #     passwordKey: password
+    # More logins for the live tap. A subscription sees only the messages
+    # of the account its login is in, and the cluster login above is
+    # usually the system account, so an application account needs its own
+    # login here. The Tap tab offers each one by name. Leave
+    # existingSecret out for an anonymous login.
+    # tapAccounts:
+    #   - name: apps
+    #     existingSecret:
+    #       name: nats-app-creds
+    #       userKey: user
+    #       passwordKey: password
 
 # Each entry becomes a `[[notify]]` block in the rendered settings.toml.
 # `provider` selects the webhook flavor (slack | mattermost | matrix —

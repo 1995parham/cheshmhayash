@@ -9,6 +9,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -248,5 +251,94 @@ func TestTapRejects(t *testing.T) {
 	if len(body.Schemas.Sources) != 1 || body.Schemas.Sources[0].Repository != "https://git.example/ride-proto" ||
 		len(body.Schemas.Subjects) != 1 || body.Schemas.TypeHeader != "Proto-Type" {
 		t.Errorf("schemas = %+v", body.Schemas)
+	}
+}
+
+// TestTapAccounts runs a server with an application account and a system
+// account. The cluster logs in to the system account, as the dashboard
+// needs for $SYS requests, and sees no application message; the tap
+// account "apps" logs in to the application account and sees them.
+func TestTapAccounts(t *testing.T) {
+	conf := filepath.Join(t.TempDir(), "nats.conf")
+	if err := os.WriteFile(conf, []byte(`
+listen: 127.0.0.1:-1
+accounts: {
+  APP: { users: [{user: app, password: app}] }
+  SYS: { users: [{user: admin, password: admin}] }
+}
+system_account: SYS
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ns, _ := natstest.RunServerWithConfig(conf)
+	t.Cleanup(ns.Shutdown)
+
+	mgr, err := natsx.NewManager(t.Context(), []config.NATS{{
+		Name: "local", URL: ns.ClientURL(), User: "admin", Password: "admin",
+		TapAccounts: []config.TapAccount{{Name: "apps", User: "app", Password: "app"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Close)
+	cfg := Tap{MaxRate: 1000, MaxDuration: 1500 * time.Millisecond, MaxTaps: 4,
+		Chains: func(string) (codec.Chain, error) { return codec.DefaultFallbacks(), nil }}
+	srv := httptest.NewServer(Mux(mgr, nil, Options{API: true, Tap: &cfg}, slog.New(slog.DiscardHandler), nil))
+	t.Cleanup(srv.Close)
+	pub, err := nats.Connect(ns.ClientURL(), nats.UserInfo("app", "app"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pub.Close)
+	f := &tapFixture{srv: srv, pub: pub}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/tap/config", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body tapConfigBody
+	err = json.NewDecoder(resp.Body).Decode(&body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Clusters) != 1 || body.Clusters[0].LoginAccount != "SYS" || !slices.Equal(body.Clusters[0].Accounts, []string{"apps"}) {
+		t.Fatalf("clusters = %+v, want local with login account SYS and tap account apps", body.Clusters)
+	}
+
+	if _, status := f.openQuery(ctx, t, url.Values{"subject": {"demo.a"}, "account": {"nope"}}); status != http.StatusBadRequest {
+		t.Errorf("unknown account: status = %d, want 400", status)
+	}
+
+	stop := make(chan struct{})
+	defer close(stop)
+	go publishUntil(pub, stop, "demo.a", []byte(`{"n":1}`))
+
+	count := func(query url.Values) int {
+		t.Helper()
+		events, status := f.openQuery(ctx, t, query)
+		if status != http.StatusOK {
+			t.Fatalf("%v: status = %d", query, status)
+		}
+		n := 0
+		for ev := range events { // ends with the tap's MaxDuration
+			if ev.name == "message" {
+				n++
+			}
+		}
+		return n
+	}
+	if n := count(url.Values{"subject": {"demo.a"}}); n != 0 {
+		t.Errorf("the system-account login saw %d application messages, want 0", n)
+	}
+	if n := count(url.Values{"subject": {"demo.a"}, "account": {"apps"}}); n == 0 {
+		t.Error("the apps tap account saw no message")
 	}
 }

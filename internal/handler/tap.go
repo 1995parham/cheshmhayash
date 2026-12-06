@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -88,20 +89,42 @@ func (t *tapHandler) register(mux *http.ServeMux) {
 }
 
 type tapConfigBody struct {
-	Allow              []string   `json:"allow"`
-	MaxRate            int        `json:"max_rate"`
-	MaxDurationSeconds int        `json:"max_duration_seconds"`
-	CanTap             bool       `json:"can_tap"`
-	Schemas            TapSchemas `json:"schemas"`
+	Allow              []string          `json:"allow"`
+	MaxRate            int               `json:"max_rate"`
+	MaxDurationSeconds int               `json:"max_duration_seconds"`
+	CanTap             bool              `json:"can_tap"`
+	Schemas            TapSchemas        `json:"schemas"`
+	Clusters           []tapClusterLogin `json:"clusters"`
+}
+
+// tapClusterLogin says which accounts a tap on one cluster can subscribe
+// in: the account of the cluster's own login, and the tap accounts.
+type tapClusterLogin struct {
+	Name string `json:"name"`
+	// LoginAccount is the account of the cluster's own login, or "" when
+	// the server did not say.
+	LoginAccount string   `json:"login_account"`
+	Accounts     []string `json:"accounts"`
 }
 
 func (t *tapHandler) config(w http.ResponseWriter, r *http.Request) {
+	names := t.mgr.Names()
+	slices.Sort(names)
+	clusters := make([]tapClusterLogin, len(names))
+	var wg sync.WaitGroup
+	for i, name := range names {
+		c := t.mgr.Get(name)
+		clusters[i] = tapClusterLogin{Name: name, Accounts: c.TapAccounts()}
+		wg.Go(func() { clusters[i].LoginAccount = c.LoginAccount() })
+	}
+	wg.Wait()
 	writeJSON(w, http.StatusOK, tapConfigBody{
 		Allow:              append([]string{}, t.cfg.Allow...),
 		MaxRate:            t.cfg.MaxRate,
 		MaxDurationSeconds: int(t.cfg.MaxDuration.Seconds()),
 		CanTap:             t.permitted(r) == nil,
 		Schemas:            t.cfg.Schemas,
+		Clusters:           clusters,
 	})
 }
 
@@ -169,6 +192,16 @@ func (t *tapHandler) stream(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, apiError{Message: "unknown cluster"})
 		return
 	}
+	account := r.URL.Query().Get("account")
+	conn, err := c.TapConn(account)
+	if errors.Is(err, natsx.ErrUnknownTapAccount) {
+		writeJSON(w, http.StatusBadRequest, apiError{Message: err.Error()})
+		return
+	}
+	if err != nil {
+		upstreamError(w, t.log, err)
+		return
+	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming not supported", http.StatusInternalServerError)
@@ -182,7 +215,7 @@ func (t *tapHandler) stream(w http.ResponseWriter, r *http.Request) {
 	defer t.open.Add(-1)
 
 	msgs := make(chan *nats.Msg, tapBuffer)
-	sub, err := c.Conn().ChanSubscribe(subject, msgs)
+	sub, err := conn.ChanSubscribe(subject, msgs)
 	if err != nil {
 		upstreamError(w, t.log, err)
 		return
@@ -193,7 +226,7 @@ func (t *tapHandler) stream(w http.ResponseWriter, r *http.Request) {
 	if id, ok := auth.FromContext(r.Context()); ok {
 		who = id.Email
 	}
-	t.log.Info("tap opened", "who", who, "cluster", c.Name(), "subject", subject)
+	t.log.Info("tap opened", "who", who, "cluster", c.Name(), "account", account, "subject", subject)
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache, no-store")
@@ -207,7 +240,7 @@ func (t *tapHandler) stream(w http.ResponseWriter, r *http.Request) {
 
 	var st tapStats
 	reason := t.pump(ctx, w, flusher, msgs, sub, chain, &st)
-	t.log.Info("tap closed", "who", who, "cluster", c.Name(), "subject", subject, "reason", reason,
+	t.log.Info("tap closed", "who", who, "cluster", c.Name(), "account", account, "subject", subject, "reason", reason,
 		"received", st.Received, "sent", st.Sent, "skipped", st.Skipped, "dropped", st.Dropped)
 }
 

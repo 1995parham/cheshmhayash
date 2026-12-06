@@ -1142,6 +1142,9 @@ dialog .confirm-expect input {
 .tap-warn {
   color: var(--warn);
 }
+.tap-account-note {
+  margin: 4px 0;
+}
 .tap-schemas {
   margin: 0 0 12px;
   font-size: 12px;

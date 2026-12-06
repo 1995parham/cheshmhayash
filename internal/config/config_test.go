@@ -190,3 +190,27 @@ func TestHistoryEnv(t *testing.T) {
 		t.Errorf("err = %v, want unknown history key", err)
 	}
 }
+
+func TestTapAccounts(t *testing.T) {
+	dir := t.TempDir()
+	path := writeFile(t, dir, "s.toml", "[[nats]]\nname = \"a\"\nurl = \"nats://a:4222\"\n\n[[nats.tap_accounts]]\nname = \"apps\"\nuser = \"cloud\"\n")
+	t.Setenv("CHESHMHAYASH__NATS__0__TAP_ACCOUNTS__0__PASSWORD", "secret")
+	s, err := Load(path, Quiet())
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	got := s.NATS[0].TapAccounts
+	if len(got) != 1 || got[0].Name != "apps" || got[0].User != "cloud" || got[0].Password != "secret" {
+		t.Errorf("tap accounts = %+v, want apps/cloud with the env password", got)
+	}
+
+	for body, want := range map[string]string{
+		"[[nats.tap_accounts]]\nuser = \"x\"\n":                                      "name is required",
+		"[[nats.tap_accounts]]\nname = \"x\"\n[[nats.tap_accounts]]\nname = \"x\"\n": "used twice",
+	} {
+		bad := writeFile(t, dir, "bad.toml", "[[nats]]\nname = \"a\"\nurl = \"nats://a:4222\"\n\n"+body)
+		if _, err := Load(bad, Quiet()); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: err = %v, want %q", body, err, want)
+		}
+	}
+}

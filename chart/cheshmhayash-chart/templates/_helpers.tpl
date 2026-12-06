@@ -83,8 +83,9 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end }}
 
 {{/*
-Per-cluster NATS auth env (CHESHMHAYASH__NATS__i__USER/PASSWORD). Shared by
-the dashboard and MCP Deployments — both open the same NATS connections.
+Per-cluster NATS auth env (CHESHMHAYASH__NATS__i__USER/PASSWORD, and
+…__TAP_ACCOUNTS__j__USER/PASSWORD for the tap accounts). Shared by the
+dashboard and MCP Deployments — both open the same NATS connections.
 */}}
 {{- define "cheshmhayash-chart.natsAuthEnv" -}}
 {{- range $i, $c := .Values.clusters }}
@@ -110,6 +111,20 @@ the dashboard and MCP Deployments — both open the same NATS connections.
     secretKeyRef:
       name: {{ include "cheshmhayash-chart.secretName" $ }}
       key: {{ $c.name }}-password
+{{- end }}
+{{- range $j, $a := ($c.tapAccounts | default list) }}
+{{- with $a.existingSecret }}
+- name: CHESHMHAYASH__NATS__{{ $i }}__TAP_ACCOUNTS__{{ $j }}__USER
+  valueFrom:
+    secretKeyRef:
+      name: {{ .name }}
+      key: {{ .userKey | default "user" }}
+- name: CHESHMHAYASH__NATS__{{ $i }}__TAP_ACCOUNTS__{{ $j }}__PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ .name }}
+      key: {{ .passwordKey | default "password" }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -257,6 +272,11 @@ creds_file = "/etc/cheshmhayash/creds/{{ $c.name }}.creds"
 {{- end }}
 {{- if dig "userPassword" "user" "" ($c.auth | default dict) }}
 user = "{{ $c.auth.userPassword.user }}"
+{{- end }}
+{{- range $a := ($c.tapAccounts | default list) }}
+
+[[nats.tap_accounts]]
+name = "{{ $a.name }}"
 {{- end }}
 {{ end }}
 {{- range $i, $n := .Values.notify }}

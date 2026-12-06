@@ -245,6 +245,22 @@ type NATS struct {
 	Password           string `json:"-"                              koanf:"password"`
 	RequestTimeoutMS   int    `json:"request_timeout_ms,omitempty"   koanf:"request_timeout_ms"`
 	DiscoveryTimeoutMS int    `json:"discovery_timeout_ms,omitempty" koanf:"discovery_timeout_ms"`
+	// TapAccounts are more logins the live tap may subscribe with. A
+	// subscription sees only the messages of the account its login is in,
+	// and the cluster's own login is usually the system account, which
+	// carries no application messages.
+	TapAccounts []TapAccount `json:"tap_accounts,omitempty" koanf:"tap_accounts"`
+}
+
+// TapAccount is one more login of a cluster for the live tap. Name labels
+// it in the dashboard and in the tap request (?account=); with no
+// credentials the login is anonymous.
+type TapAccount struct {
+	Name      string `json:"name"                 koanf:"name"`
+	CredsFile string `json:"creds_file,omitempty" koanf:"creds_file"`
+	User      string `json:"user,omitempty"       koanf:"user"`
+	// Password is redacted on the startup log, like NATS.Password.
+	Password string `json:"-" koanf:"password"`
 }
 
 // RequestTimeout is the per-request NATS deadline, defaulted when unset.
@@ -358,6 +374,16 @@ func validate(s *Settings, noClusters bool) error {
 		}
 		if n.URL == "" {
 			return fmt.Errorf("nats[%d] (%s): url is required", i, n.Name)
+		}
+		seen := make(map[string]bool, len(n.TapAccounts))
+		for j, a := range n.TapAccounts {
+			switch {
+			case a.Name == "":
+				return fmt.Errorf("nats[%d] (%s): tap_accounts[%d]: name is required", i, n.Name, j)
+			case seen[a.Name]:
+				return fmt.Errorf("nats[%d] (%s): tap_accounts[%d]: name %q is used twice", i, n.Name, j, a.Name)
+			}
+			seen[a.Name] = true
 		}
 	}
 	switch {
@@ -497,6 +523,9 @@ func applyEnvPath(s *Settings, parts []string, val string) error {
 		}
 		for len(s.NATS) <= idx {
 			s.NATS = append(s.NATS, NATS{})
+		}
+		if strings.ToLower(parts[2]) == "tap_accounts" {
+			return applyTapAccountEnv(&s.NATS[idx], parts[3:], val)
 		}
 		return setNATSField(&s.NATS[idx], strings.ToLower(parts[2]), val)
 	case "notify":
@@ -736,6 +765,34 @@ func setNotifyField(n *Notify, key, val string) error {
 		n.Username = val
 	default:
 		return fmt.Errorf("unknown notify field %q", key)
+	}
+	return nil
+}
+
+// applyTapAccountEnv handles nats.<i>.tap_accounts.<j>.<key>.
+func applyTapAccountEnv(n *NATS, parts []string, val string) error {
+	if len(parts) != 2 {
+		return errors.New("expected nats.<index>.tap_accounts.<index>.<key>")
+	}
+	idx, err := strconv.Atoi(parts[0])
+	if err != nil {
+		return errors.New("tap_accounts index must be numeric")
+	}
+	for len(n.TapAccounts) <= idx {
+		n.TapAccounts = append(n.TapAccounts, TapAccount{})
+	}
+	a := &n.TapAccounts[idx]
+	switch strings.ToLower(parts[1]) {
+	case "name":
+		a.Name = val
+	case "creds_file":
+		a.CredsFile = val
+	case "user":
+		a.User = val
+	case "password":
+		a.Password = val
+	default:
+		return fmt.Errorf("unknown tap_accounts key %q", parts[1])
 	}
 	return nil
 }

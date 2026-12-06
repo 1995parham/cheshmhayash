@@ -21,9 +21,11 @@ import (
 // for this cluster.
 type Cluster struct {
 	name             string
+	url              string
 	nc               *nats.Conn
 	requestTimeout   time.Duration
 	discoveryTimeout time.Duration
+	tap              tapLogins
 }
 
 // Name is the configured cluster name.
@@ -40,23 +42,8 @@ func (c *Cluster) DiscoveryTimeout() time.Duration { return c.discoveryTimeout }
 
 // Connect dials a NATS server using the supplied config.
 func Connect(ctx context.Context, cfg config.NATS) (*Cluster, error) {
-	opts := []nats.Option{
-		nats.Name("cheshmhayash/" + cfg.Name),
-		nats.Timeout(cfg.RequestTimeout()),
-		nats.RetryOnFailedConnect(true),
-		nats.MaxReconnects(-1),
-		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
-			// Surface async errors via the package's slog default. The
-			// caller can elevate / filter via the slog handler.
-			defaultLogger().Warn("nats async error", "cluster", cfg.Name, "err", err)
-		}),
-	}
-	if cfg.CredsFile != "" {
-		opts = append(opts, nats.UserCredentials(cfg.CredsFile))
-	}
-	if cfg.User != "" && cfg.Password != "" {
-		opts = append(opts, nats.UserInfo(cfg.User, cfg.Password))
-	}
+	opts := append(dialOptions("cheshmhayash/"+cfg.Name, cfg.Name, cfg.RequestTimeout(), cfg.CredsFile, cfg.User, cfg.Password),
+		nats.RetryOnFailedConnect(true))
 
 	// Honor the caller's context for the initial dial via a dial timeout
 	// derived from the deadline (if any). nats.go does not yet take a
@@ -68,17 +55,43 @@ func Connect(ctx context.Context, cfg config.NATS) (*Cluster, error) {
 	}
 	return &Cluster{
 		name:             cfg.Name,
+		url:              cfg.URL,
 		nc:               nc,
 		requestTimeout:   cfg.RequestTimeout(),
 		discoveryTimeout: cfg.DiscoveryTimeout(),
+		tap:              newTapLogins(cfg.TapAccounts),
 	}, nil
 }
 
-// Close drains the connection if it's still open. Safe to call multiple times.
+// dialOptions are the options of every connection to a cluster: its own
+// and the tap accounts'.
+func dialOptions(connName, cluster string, timeout time.Duration, creds, user, password string) []nats.Option {
+	opts := []nats.Option{
+		nats.Name(connName),
+		nats.Timeout(timeout),
+		nats.MaxReconnects(-1),
+		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+			// Surface async errors via the package's slog default. The
+			// caller can elevate / filter via the slog handler.
+			defaultLogger().Warn("nats async error", "cluster", cluster, "conn", connName, "err", err)
+		}),
+	}
+	if creds != "" {
+		opts = append(opts, nats.UserCredentials(creds))
+	}
+	if user != "" && password != "" {
+		opts = append(opts, nats.UserInfo(user, password))
+	}
+	return opts
+}
+
+// Close drains the connection if it's still open, and the tap accounts'
+// connections. Safe to call multiple times.
 func (c *Cluster) Close() {
 	if c == nil || c.nc == nil {
 		return
 	}
+	c.tap.close()
 	_ = c.nc.Drain()
 }
 

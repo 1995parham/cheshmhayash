@@ -255,11 +255,13 @@ export async function openTap(
   cluster: string,
   subject: string,
   type: string,
+  account: string,
   signal: AbortSignal,
   h: TapHandlers,
 ): Promise<void> {
   const q = new URLSearchParams({ subject });
   if (type) q.set("type", type);
+  if (account) q.set("account", account);
   const r = await fetch(`/api/tap/clusters/${enc(cluster)}/stream?${q}`, { signal });
   if (!r.ok || !r.body) throw new ApiError(r.status, await readBody(r));
 

@@ -10,9 +10,10 @@ The Tap tab shows the messages of a subject as they arrive, decoded with the sam
 ## Using the tab
 
 1. Type a subject. Wildcards work: `orders.>` or `payments.*.created`.
-2. Optionally type a protobuf type (`shop:shop.v1.OrderCreated`) to force it for every message.
-3. Click **Start**. Messages appear at the top, with subject, size, format and the decoded body.
-4. Use **Pause** to stop adding messages, **Clear** to empty the list, and the filter box to search what is shown.
+2. Pick the account to subscribe in: the cluster's own login (the tab names its account), or one of the cluster's tap accounts.
+3. Optionally type a protobuf type (`shop:shop.v1.OrderCreated`) to force it for every message.
+4. Click **Start**. Messages appear at the top, with subject, size, format and the decoded body.
+5. Use **Pause** to stop adding messages, **Clear** to empty the list, and the filter box to search what is shown.
 
 The status line counts messages received, shown, skipped (over the rate limit) and dropped.
 
@@ -30,6 +31,23 @@ max_taps = 10                # concurrent taps per dashboard process
 role = "admin"               # with auth on: "admin" (default) or "readonly"
 ```
 
-The connection's account decides what a tap can see. A cluster entry that uses the system account sees only `$SYS` subjects. So add a `[[nats]]` entry with an application user for the subjects you want to tap. In the Helm chart, the same settings are under `tap.*`.
+## Accounts
 
-If a tap is refused (outside `allow`, too many taps, wrong role), the panel shows the reason.
+A subscription sees only the messages of the account its login is in. The cluster's own login is usually a user of the system account, which the dashboard needs for `$SYS` requests, and the system account carries no application messages: a tap with it stays live and shows nothing. Give the cluster entry a tap account for each application account you want to tap:
+
+```toml
+[[nats]]
+name = "prod"
+url = "nats://nats-1.example.com:4222"
+user = "admin"                # system account
+password = "changeme"
+
+[[nats.tap_accounts]]
+name = "apps"                 # the name the Tap tab shows
+user = "tap"                  # a user of the application account
+password = "..."              # or creds_file; no credentials means an anonymous login
+```
+
+The dashboard connects with a tap account on the first tap that uses it. The password can come from `CHESHMHAYASH__NATS__0__TAP_ACCOUNTS__0__PASSWORD`. In the Helm chart, a cluster takes `tapAccounts`, each with an `existingSecret`, and the tap settings are under `tap.*`.
+
+If a tap is refused (outside `allow`, too many taps, wrong role, unknown account), the panel shows the reason.

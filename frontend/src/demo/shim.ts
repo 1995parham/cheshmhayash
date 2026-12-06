@@ -508,6 +508,10 @@ async function route(url: URL, method: string, signal?: AbortSignal | null): Pro
       max_rate: 50,
       max_duration_seconds: 120,
       can_tap: true,
+      clusters: [
+        { name: "billing", login_account: "$SYS", accounts: [] },
+        { name: "primary", login_account: "APP", accounts: ["audit"] },
+      ],
       schemas: {
         type_header: "Proto-Type",
         sources: [

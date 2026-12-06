@@ -33,12 +33,12 @@ password = "changeme"
 # request_timeout_ms = 5000     # one-reply requests
 # discovery_timeout_ms = 1500   # how long to collect replies of a fan-out
 
-# A second entry with an application user, for the tap.
-# [[nats]]
-# name = "prod-apps"
-# url = "nats://nats-1.example.com:4222"
-# user = "tap"
-# password = "..."
+# More logins for the tap: a subscription sees only the messages of its
+# login's account, and the system account carries no application messages.
+# [[nats.tap_accounts]]
+# name = "apps"                 # shown in the Tap tab
+# user = "tap"                  # a user of the application account
+# password = "..."              # or creds_file; none means anonymous
 
 [[notify]]
 provider = "slack"      # slack | mattermost | matrix
