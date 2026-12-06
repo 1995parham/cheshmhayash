@@ -7,7 +7,7 @@ import { expect, test } from "@playwright/test";
 
 test("selecting a stream names its leader and replicas", async ({ page }) => {
   await page.goto("/#topology");
-  await page.getByRole("button", { name: "Topology" }).click();
+  await page.getByRole("tab", { name: "Topology" }).click();
   await expect(page.locator("table.topology-matrix").first()).toBeVisible({ timeout: 15_000 });
 
   // The stream raft-group row label (…/orders from the workload).
@@ -27,7 +27,7 @@ test("selecting a server highlights dependent streams and can be cleared", async
   page,
 }) => {
   await page.goto("/#topology");
-  await page.getByRole("button", { name: "Topology" }).click();
+  await page.getByRole("tab", { name: "Topology" }).click();
   await expect(page.locator("table.topology-matrix").first()).toBeVisible({ timeout: 15_000 });
 
   // Click a server column header in the heatmap.
@@ -43,7 +43,7 @@ test("selecting a server highlights dependent streams and can be cleared", async
 
 test("graph server nodes are clickable buttons", async ({ page }) => {
   await page.goto("/#topology");
-  await page.getByRole("button", { name: "Topology" }).click();
+  await page.getByRole("tab", { name: "Topology" }).click();
   const node = page.locator('svg g[role=button][aria-label^="server"]').first();
   await expect(node).toBeVisible({ timeout: 15_000 });
   await node.click();
