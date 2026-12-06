@@ -24,7 +24,7 @@ In HTTP mode, the server serves `/mcp` (`POST` for JSON-RPC, `GET` for the serve
 cheshmhayash mcp --http --addr :8080
 ```
 
-Each client gets a session, which the `Mcp-Session-Id` header carries. Sessions live in the process memory: a session that has no request for 30 minutes closes, and a restart ends all sessions, after which the client starts a new one. When several replicas run behind a load balancer without sticky sessions, start them with `--stateless`: the server then keeps no sessions and any replica can answer any request.
+Each client gets a session, which the `Mcp-Session-Id` header carries. Sessions live in the process memory: a session that has no request for 30 minutes closes, and a restart ends all sessions, after which the client starts a new one. When several replicas run behind a load balancer without sticky sessions, start them with `--stateless`: the server then keeps no sessions and any replica can answer any request. The Helm chart does this by default (`mcp.stateless: true`); its `mcp.allowedOrigins` sets `--allowed-origin`.
 
 A browser page sends an `Origin` header. The server refuses (403) every `Origin` that is not in `--allowed-origin`, so a web page cannot reach the server through DNS rebinding. Requests without `Origin`, which is what MCP clients such as Claude Code send, always pass. A request that reaches a loopback address with a `Host` header that is not a loopback name is also refused.
 

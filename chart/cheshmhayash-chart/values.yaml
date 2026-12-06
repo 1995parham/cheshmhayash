@@ -200,12 +200,15 @@ components:
 # resources fall back to the dashboard values when left empty.
 mcp:
   enabled: false
-  # /mcp keeps MCP sessions (Mcp-Session-Id) in each pod's memory. With more
-  # than one replica and no sticky sessions, add
-  # `{name: CHESHMHAYASH_MCP_STATELESS, value: "1"}` to `extraEnv`. Browser
-  # origins that may call /mcp go in an `extraEnv` entry named
-  # CHESHMHAYASH_MCP_ALLOWED_ORIGINS (comma-separated).
   replicaCount: 1
+  # Serve /mcp without sessions (`--stateless`): every request stands alone,
+  # so any replica can answer it. Set false only with one replica or sticky
+  # sessions; a stateful session lives in one pod's memory.
+  stateless: true
+  # Browser origins that may call /mcp (`--allowed-origin`). Requests with
+  # no Origin header (CLI and desktop MCP clients) are always allowed; other
+  # browser origins get 403.
+  allowedOrigins: []
   # Container + Service port for the HTTP transport (passed as `--addr :PORT`).
   port: 8080
   # Register the destructive MCP tools (purge/delete/kick/reload/stepdown).

@@ -112,8 +112,9 @@ func Mux(
 // MCPMux builds the HTTP handler for the MCP server
 // (`cheshmhayash mcp --http`): a liveness probe at /healthz, the MCP
 // Streamable HTTP transport at /mcp, and the RFC 9728 OAuth metadata
-// endpoints. It shares the dashboard's request log; see mcpCORS for why it
-// keeps open CORS and no cross-origin protection.
+// endpoints. It shares the dashboard's request log. mcpCORS answers the
+// browser preflight; the MCP handler itself refuses browser Origins that
+// are not on its --allowed-origin list (see internal/mcp).
 //
 // authn is optional (nil ⇒ no auth). mcpKeys, when non-empty, gates /mcp
 // with bearer-token auth independently of authn — MCP keys work even with
@@ -263,8 +264,9 @@ func securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
-// mcpCORS lets browser-based MCP clients (an inspector on another origin)
-// reach `mcp --http`. It is safe there and only there: /mcp authenticates
+// mcpCORS lets the browser preflight of an MCP client on another origin (an
+// inspector) through to `mcp --http`; the MCP handler then decides by its
+// --allowed-origin list. It is safe there and only there: /mcp authenticates
 // with an Authorization bearer token, never a cookie, so a foreign page
 // gains nothing it could not do itself. The dashboard must not use it.
 func mcpCORS(next http.Handler) http.Handler {

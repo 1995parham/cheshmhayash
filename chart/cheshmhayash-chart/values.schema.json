@@ -405,6 +405,17 @@
               ]
             }
           }
+        },
+        "stateless": {
+          "type": "boolean",
+          "description": "Serve /mcp without sessions (--stateless), so any replica can answer."
+        },
+        "allowedOrigins": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Browser origins that may call /mcp (--allowed-origin)."
         }
       }
     },

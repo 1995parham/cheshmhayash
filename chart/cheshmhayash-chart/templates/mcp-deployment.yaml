@@ -56,7 +56,18 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
-          args: ["mcp", "--http", "--addr", ":{{ .Values.mcp.port }}"]
+          args:
+            - mcp
+            - --http
+            - --addr
+            - ":{{ .Values.mcp.port }}"
+            {{- if .Values.mcp.stateless }}
+            - --stateless
+            {{- end }}
+            {{- range .Values.mcp.allowedOrigins }}
+            - --allowed-origin
+            - {{ . | quote }}
+            {{- end }}
           ports:
             - name: http
               containerPort: {{ .Values.mcp.port }}
