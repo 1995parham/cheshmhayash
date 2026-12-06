@@ -11,8 +11,15 @@ import (
 	"time"
 )
 
+// Timeouts of every cheshmhayash listener. ReadTimeout bounds reading a
+// whole request, body included; the server clears the read deadline once
+// the body is read, so it does not cut the long SSE responses (overview
+// stream, tap, /mcp GET). There is deliberately no WriteTimeout: it would
+// end those streams after a fixed time.
 const (
 	readHeaderTimeout = 5 * time.Second
+	readTimeout       = 30 * time.Second
+	idleTimeout       = 120 * time.Second
 	shutdownTimeout   = 10 * time.Second
 )
 
@@ -23,6 +30,8 @@ func New(addr string, h http.Handler) *http.Server {
 		Addr:              addr,
 		Handler:           h,
 		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		IdleTimeout:       idleTimeout,
 	}
 }
 

@@ -16,6 +16,10 @@ import (
 	"github.com/1995parham/cheshmhayash/internal/ops/protect"
 )
 
+// maxStreamConfigBytes caps the body of a stream update. A StreamConfig
+// is a few kilobytes even with many subjects and sources.
+const maxStreamConfigBytes = 1 << 20
+
 type jsm struct {
 	mgr   *natsx.Manager
 	cache *natsx.OverviewCache // optional; when nil, /overview hits NATS directly
@@ -148,16 +152,16 @@ func (j *jsm) overviewStream(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "overview cache disabled", http.StatusServiceUnavailable)
 		return
 	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "streaming not supported", http.StatusInternalServerError)
-		return
-	}
+	rc := http.NewResponseController(w)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache, no-store")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no") // nginx
 	w.WriteHeader(http.StatusOK)
+	// A writer that cannot flush cannot stream; end the response.
+	if err := rc.Flush(); err != nil {
+		return
+	}
 
 	ch := j.cache.Subscribe(c.Name())
 	defer j.cache.Unsubscribe(c.Name(), ch)
@@ -175,7 +179,9 @@ func (j *jsm) overviewStream(w http.ResponseWriter, r *http.Request) {
 			if _, err := w.Write([]byte(": heartbeat\n\n")); err != nil {
 				return
 			}
-			flusher.Flush()
+			if err := rc.Flush(); err != nil {
+				return
+			}
 		case snap, ok := <-ch:
 			if !ok {
 				return
@@ -192,7 +198,9 @@ func (j *jsm) overviewStream(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-			flusher.Flush()
+			if err := rc.Flush(); err != nil {
+				return
+			}
 		}
 	}
 }
@@ -231,7 +239,13 @@ func (j *jsm) updateStream(w http.ResponseWriter, r *http.Request) {
 	stream := r.PathValue("stream")
 
 	var body map[string]json.RawMessage
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxStreamConfigBytes)).Decode(&body); err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			writeJSON(w, http.StatusRequestEntityTooLarge, apiError{
+				Message: fmt.Sprintf("stream config is larger than %d bytes", maxStreamConfigBytes),
+			})
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, apiError{
 			Message: "body must be a StreamConfig JSON object: " + err.Error(),
 		})

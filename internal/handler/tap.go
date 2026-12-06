@@ -210,11 +210,6 @@ func (t *tapHandler) stream(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, err.status, apiError{Message: err.msg})
 		return
 	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "streaming not supported", http.StatusInternalServerError)
-		return
-	}
 	if n := t.open.Add(1); n > int64(t.cfg.MaxTaps) {
 		t.open.Add(-1)
 		writeJSON(w, http.StatusTooManyRequests, apiError{Message: "too many taps are open; close one and retry"})
@@ -250,13 +245,18 @@ func (t *tapHandler) stream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
-	flusher.Flush()
+	rc := http.NewResponseController(w)
+	// A writer that cannot flush cannot stream; end the response.
+	if err := rc.Flush(); err != nil {
+		t.log.Warn("tap cannot stream", "err", err)
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), t.cfg.MaxDuration)
 	defer cancel()
 
 	var st tapStats
-	reason := t.pump(ctx, w, flusher, msgs, sub, chain, &st)
+	reason := t.pump(ctx, w, rc, msgs, sub, chain, &st)
 	t.log.Info("tap closed", "who", who, "cluster", c.Name(), "account", account, "login", login.user, "subject", subject, "reason", reason,
 		"received", st.Received, "sent", st.Sent, "skipped", st.Skipped, "dropped", st.Dropped)
 }
@@ -313,7 +313,7 @@ func (t *tapHandler) connError(w http.ResponseWriter, err error) {
 func (t *tapHandler) pump(
 	ctx context.Context,
 	w http.ResponseWriter,
-	flusher http.Flusher,
+	rc *http.ResponseController,
 	msgs <-chan *nats.Msg,
 	sub *nats.Subscription,
 	chain codec.Chain,
@@ -334,8 +334,7 @@ func (t *tapHandler) pump(
 		if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, b); err != nil {
 			return false
 		}
-		flusher.Flush()
-		return true
+		return rc.Flush() == nil
 	}
 
 	for {
@@ -349,7 +348,9 @@ func (t *tapHandler) pump(
 			if _, err := w.Write([]byte(": heartbeat\n\n")); err != nil {
 				return "client"
 			}
-			flusher.Flush()
+			if err := rc.Flush(); err != nil {
+				return "client"
+			}
 		case <-stats.C:
 			if n, err := sub.Dropped(); err == nil {
 				st.Dropped = int64(n)

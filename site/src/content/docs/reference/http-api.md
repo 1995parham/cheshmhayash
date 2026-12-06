@@ -7,6 +7,25 @@ The dashboard is a client of this API, and you can call it from scripts too. Rep
 
 Destructive calls need `?confirm=true`. Without it the server answers `428 Precondition Required`. With [authentication](/cheshmhayash/guides/auth/) on, every `POST`, `PUT`, `PATCH` and `DELETE` under `/api/` needs the admin role.
 
+## Errors
+
+An error has a JSON body `{"message": "…"}`. The status says where the problem is:
+
+| Status | Meaning |
+| --- | --- |
+| `400` | The request is wrong. A stream, consumer, server or account name in the path is empty or holds a `.`, `*`, `>` or whitespace, so it cannot be one token of a NATS subject. A leading `-` is allowed. |
+| `403` | A browser sent a `POST`, `PUT`, `PATCH` or `DELETE` from another origin, or the role does not allow the call. |
+| `413` | The body of a stream update is larger than 1 MiB. |
+| `502` | NATS answered with an error, or the reply was not JSON. |
+| `503` | No NATS server answered the subject: JetStream is off, the login is not in the system account, or the server is gone. |
+| `504` | NATS did not answer in `request_timeout_ms`. |
+
+## Browser security
+
+The dashboard and its API share one origin, and the Vite dev server proxies `/api` to the backend, so the API sends no CORS headers. The server refuses a `POST`, `PUT`, `PATCH` or `DELETE` that a browser sends from another origin (it reads `Sec-Fetch-Site` and `Origin`), so a page on another site cannot use a signed-in session. Scripts and `curl` send neither header and are not affected. Every response also carries a `Content-Security-Policy` that allows only same-origin scripts, styles, images and connections, plus `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` and `Referrer-Policy: strict-origin-when-cross-origin`.
+
+The MCP server (`cheshmhayash mcp --http`) authenticates with bearer tokens, not cookies, so it keeps open CORS for browser-based MCP clients.
+
 ## Servers and accounts
 
 | Method | Path | Notes |
