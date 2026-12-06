@@ -170,9 +170,9 @@ func TestApplyRefusesPatternProtectedConsumer(t *testing.T) {
 	}
 }
 
-// Without a Protector nothing is protected — the veto must be something the
-// caller opts into, not an accident of construction.
-func TestApplyWithoutProtectorDeletes(t *testing.T) {
+// Without a Protector the default rules still apply — leaving the option out
+// must never turn the veto off. Unannotated consumers are still deleted.
+func TestApplyWithoutProtectorAppliesDefaults(t *testing.T) {
 	nc, connect := startJetStream(t)
 
 	mgr, err := jsm.New(nc)
@@ -185,11 +185,15 @@ func TestApplyWithoutProtectorDeletes(t *testing.T) {
 	}
 
 	mkConsumer(t, mgr, "rides", "declared", map[string]string{protect.DefaultMetadataKey: "true"})
+	mkConsumer(t, mgr, "rides", "orphan", nil)
 
 	m := &manifest.Manifest{
 		Version:     manifest.Version,
 		GeneratedAt: time.Now().UTC(),
-		Entries:     []manifest.Entry{{Cluster: "test", Stream: "rides", Consumer: "declared"}},
+		Entries: []manifest.Entry{
+			{Cluster: "test", Stream: "rides", Consumer: "declared"},
+			{Cluster: "test", Stream: "rides", Consumer: "orphan"},
+		},
 	}
 
 	result, err := Apply(context.Background(), m, Options{Connect: connect})
@@ -197,8 +201,16 @@ func TestApplyWithoutProtectorDeletes(t *testing.T) {
 		t.Fatalf("Apply: %v", err)
 	}
 
-	if result.Deleted != 1 {
-		t.Errorf("want the consumer deleted with no Protector, got %s", result.Summary())
+	if result.Protected != 1 || result.Deleted != 1 {
+		t.Errorf("want 1 protected / 1 deleted with no Protector, got %s", result.Summary())
+	}
+
+	if !exists(t, mgr, "rides", "declared") {
+		t.Error("annotated consumer was deleted with no Protector — the default rule did not hold")
+	}
+
+	if exists(t, mgr, "rides", "orphan") {
+		t.Error("unannotated consumer survived")
 	}
 }
 

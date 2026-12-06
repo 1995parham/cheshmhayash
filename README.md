@@ -79,7 +79,9 @@ the same one you would get from the HTTP monitoring interface.
   delete, delete consumer
 
 Destructive JetStream actions require `?confirm=true`; without it the
-server responds with `428 Precondition Required`.
+server responds with `428 Precondition Required`. Deleting a consumer
+that carries the metadata `cheshmhayash.io/managed` (NACK, Terraform,
+GitOps) is refused with `409 Conflict`, in the API and in the MCP tool.
 
 ### Real-time + LLM integration
 

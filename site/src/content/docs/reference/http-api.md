@@ -44,7 +44,7 @@ Server endpoints: `VARZ`, `CONNZ`, `ROUTEZ`, `GATEWAYZ`, `LEAFZ`, `SUBSZ`, `JSZ`
 | `POST` | `/api/jsm/clusters/{c}/streams/{s}/actions/stepdown?confirm=true` | New stream leader. |
 | `GET` | `/api/jsm/clusters/{c}/streams/{s}/consumers?offset=N` | List consumers. |
 | `GET` | `/api/jsm/clusters/{c}/streams/{s}/consumers/{con}` | Consumer info. |
-| `DELETE` | `/api/jsm/clusters/{c}/streams/{s}/consumers/{con}?confirm=true` | Delete the consumer. |
+| `DELETE` | `/api/jsm/clusters/{c}/streams/{s}/consumers/{con}?confirm=true` | Delete the consumer. A consumer with the metadata `cheshmhayash.io/managed` is refused with `409 Conflict` and the reason (see [protected consumers](/cheshmhayash/cli/consumer/#protected-consumers)). |
 | `POST` | `/api/jsm/clusters/{c}/streams/{s}/consumers/{con}/actions/stepdown?confirm=true` | New consumer leader. |
 
 The four `/history` routes answer `503` when `[history] enabled = false`, and the two detail routes answer `404` for a resource that has no samples in the window.

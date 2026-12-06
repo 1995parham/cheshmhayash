@@ -4,7 +4,7 @@
 // `cheshmhayash consumer apply` CLI and the bot's signed-approval HTTP handler,
 // so both code paths run the same re-verification and deletion logic.
 //
-// Two safety properties are baked in:
+// Three safety properties are baked in:
 //
 //  1. Re-verification: each entry's current state is re-queried before
 //     deletion. Anything that has become active (push-bound, has pull
@@ -24,7 +24,11 @@
 //     signed approval click, a hand-edited manifest) funnels through Apply,
 //     so this is the one place the guarantee cannot be edited around. It
 //     reuses the CONSUMER.INFO response that re-verification already
-//     fetches, so it costs no extra round trip.
+//     fetches, so it costs no extra round trip. A nil Options.Protect still
+//     applies the default rules. The dashboard's and the MCP server's
+//     single-consumer delete is not a manifest and skips re-verification
+//     on purpose (a person asked for that one consumer), but it applies the
+//     same veto through protect.InfoReason.
 package cleanup
 
 import (
@@ -103,8 +107,9 @@ type Options struct {
 	// DryRun reports the actions Apply would take without sending any
 	// delete request.
 	DryRun bool
-	// Protect, when non-nil, vetoes deletion of consumers owned by an
-	// external controller. A nil Protector protects nothing.
+	// Protect vetoes deletion of consumers owned by an external controller.
+	// A nil Protector applies the default rules (protect.DefaultMetadataKey,
+	// no patterns), so the veto is never off.
 	Protect *protect.Protector
 	// APIPrefix, when non-nil, returns the JetStream API subject prefix of
 	// a cluster (natsctx.APIPrefix for natscli contexts). Nil means

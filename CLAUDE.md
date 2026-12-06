@@ -159,6 +159,10 @@ config.yaml`; env overrides `CHESHMHAYASH_OPS_<SECTION>__<KEY>`). Invariants:
   (consumers owned by NACK, Terraform or GitOps). Never add a deletion path
   around it. Deletes use raw `$JS.API.CONSUMER.DELETE` (leading-dash names);
   `Options.APIPrefix` swaps `$JS.API` for the context's domain or prefix.
+  A nil `*protect.Protector` applies the default rules, never none. The
+  dashboard's consumer `DELETE` and the MCP `consumer_delete` are single
+  deletes outside `Apply`; they still check `protect.InfoReason` (default
+  rules) and refuse with 409 / a tool error, with no override.
 - **The bot logs with `log/slog`** like the rest of the repo; only
   `ops/infra/httpsrv` still takes a `*log.Logger`, fed by `slog.NewLogLogger`.
   The scheduler gives every run a context that `Stop` cancels, skips a tick

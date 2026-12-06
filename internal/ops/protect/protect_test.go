@@ -109,9 +109,28 @@ func TestBadGlobRejected(t *testing.T) {
 	}
 }
 
-func TestNilProtectorProtectsNothing(t *testing.T) {
+// A nil Protector applies the default rules: leaving it out must never turn
+// the veto off.
+func TestNilProtectorAppliesDefaults(t *testing.T) {
 	var p *Protector
-	if p.Protected("rides", "worker", map[string]string{DefaultMetadataKey: "true"}) {
-		t.Fatal("a nil Protector must protect nothing")
+
+	if !p.Protected("rides", "worker", map[string]string{DefaultMetadataKey: "true"}) {
+		t.Fatal("a nil Protector must honour the default metadata key")
+	}
+
+	if p.Protected("rides", "worker", map[string]string{DefaultMetadataKey: "false"}) {
+		t.Fatal("a falsey value must still opt out with a nil Protector")
+	}
+
+	if p.Protected("rides", "worker", nil) {
+		t.Fatal("a nil Protector must not protect an unannotated consumer")
+	}
+}
+
+func TestZeroProtectorAppliesDefaults(t *testing.T) {
+	var p Protector
+
+	if !p.Protected("rides", "worker", map[string]string{DefaultMetadataKey: "true"}) {
+		t.Fatal("the zero Protector must honour the default metadata key")
 	}
 }

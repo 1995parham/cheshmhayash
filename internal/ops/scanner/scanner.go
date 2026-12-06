@@ -45,9 +45,10 @@ type Options struct {
 	Stream     string
 	MinPending int64
 	MinIdle    time.Duration
-	// Protect, when non-nil, annotates rows whose lifecycle belongs to an
-	// external controller. Such rows are still reported — seeing them is the
-	// point — but callers must keep them out of any cleanup manifest.
+	// Protect annotates rows whose lifecycle belongs to an external
+	// controller; nil applies the default rules. Such rows are still
+	// reported — seeing them is the point — but callers must keep them out
+	// of any cleanup manifest.
 	Protect *protect.Protector
 }
 

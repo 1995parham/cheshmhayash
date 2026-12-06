@@ -12,6 +12,7 @@ import (
 
 	"github.com/1995parham/cheshmhayash/internal/health"
 	"github.com/1995parham/cheshmhayash/internal/natsx"
+	"github.com/1995parham/cheshmhayash/internal/ops/protect"
 )
 
 // tool is one MCP tool entry: the JSON-Schema the client sees plus the
@@ -801,6 +802,19 @@ func toolConsumerDelete(_ context.Context, s *Server, args json.RawMessage) (str
 	c, err := s.resolveCluster(a.Cluster)
 	if err != nil {
 		return "", err
+	}
+	// The ops/protect veto with the default rules, as on the dashboard: a
+	// consumer that NACK, Terraform or GitOps owns is refused, no override.
+	info, err := c.ConsumerInfo(a.Stream, a.Consumer)
+	if err != nil {
+		return "", err
+	}
+	reason, err := new(protect.Protector).InfoReason(a.Stream, a.Consumer, info)
+	if err != nil {
+		return "", fmt.Errorf("consumer %s/%s: %w", a.Stream, a.Consumer, err)
+	}
+	if reason != "" {
+		return "", fmt.Errorf("consumer %s/%s is protected: %s; delete it where it is declared", a.Stream, a.Consumer, reason)
 	}
 	out, err := c.DeleteConsumer(a.Stream, a.Consumer)
 	if err != nil {

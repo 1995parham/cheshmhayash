@@ -120,7 +120,8 @@ type Options struct {
 	MinPending int64
 	// NearLimit is the fill ratio (0..1] of max_bytes or max_msgs that is "near".
 	NearLimit float64
-	// Protect marks consumers that something else owns. Nil marks none.
+	// Protect marks consumers that something else owns. Nil applies the
+	// default rules.
 	Protect *protect.Protector
 }
 
