@@ -144,6 +144,12 @@ func (s *Server) doApproval(c *echo.Context) error {
 		return s.refuse(c, kind, id, &refusal{http.StatusInternalServerError, err.Error()})
 	}
 
+	// Record the start, so the audit log shows an approved apply even when
+	// the process dies while it deletes.
+	_ = s.audit.Log(audit.Event{
+		Kind: kind + ".start", Manifest: id, Source: c.RealIP(), Entries: len(m.Entries),
+	})
+
 	result, err := applyManifest(ctx, m, s.connect, s.protect)
 
 	// Record outcomes and how long the manifest waited for approval. Done for

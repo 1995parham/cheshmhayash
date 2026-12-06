@@ -8,12 +8,16 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/1995parham/cheshmhayash/internal/ops/approval"
+	"github.com/1995parham/cheshmhayash/internal/ops/audit"
 	"github.com/1995parham/cheshmhayash/internal/ops/cleanup"
 	"github.com/1995parham/cheshmhayash/internal/ops/infra/store"
 	"github.com/1995parham/cheshmhayash/internal/ops/manifest"
@@ -218,6 +222,54 @@ func TestApprovalDoHappyPathIsSingleUse(t *testing.T) {
 
 	if *calls != 1 {
 		t.Fatalf("apply ran %d times, want 1", *calls)
+	}
+}
+
+// TestApprovalAuditsStartBeforeApply checks that the audit log holds the
+// start of an approved apply before any delete runs, so a crash mid-apply
+// still leaves a record.
+func TestApprovalAuditsStartBeforeApply(t *testing.T) {
+	st, err := store.NewFile(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFile: %v", err)
+	}
+
+	logPath := filepath.Join(t.TempDir(), "audit.log")
+
+	al, err := audit.NewLogger(logPath)
+	if err != nil {
+		t.Fatalf("NewLogger: %v", err)
+	}
+
+	t.Cleanup(func() { _ = al.Close() })
+
+	connector := func(string) (*nats.Conn, func(), error) { return nil, func() {}, nil }
+	s := New(":0", st, Options{SigningKey: approvalSigningKey, Connector: connector, Audit: al}, log.New(io.Discard, "", 0))
+	putManifest(t, st)
+
+	orig := applyManifest
+
+	t.Cleanup(func() { applyManifest = orig })
+
+	var atApply string
+
+	applyManifest = func(_ context.Context, _ *manifest.Manifest, _ cleanup.Connector, _ *protect.Protector) (*cleanup.Result, error) {
+		b, _ := os.ReadFile(logPath) //nolint:gosec // test-owned temp file
+		atApply = string(b)
+
+		return &cleanup.Result{Deleted: 1}, nil
+	}
+
+	if rec := doMethod(s, http.MethodPost, "/approve/m-1?token="+signStored(t, s, st, approval.Approve)); rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	if !strings.Contains(atApply, `"approve.apply.start"`) {
+		t.Errorf("audit log when apply started = %q, want an approve.apply.start event", atApply)
+	}
+
+	if b, _ := os.ReadFile(logPath); !strings.Contains(string(b), `"approve.apply"`) { //nolint:gosec // test-owned temp file
+		t.Errorf("audit log after apply = %q, want the approve.apply result event", b)
 	}
 }
 
