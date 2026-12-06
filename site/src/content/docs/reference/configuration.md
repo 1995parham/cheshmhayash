@@ -54,6 +54,13 @@ max_duration_seconds = 600
 max_taps = 10
 role = "admin"
 
+[history]
+enabled = true         # default; false stops recording and the /history routes answer 503
+window_seconds = 900   # how far back the Trends tab reaches
+max_samples_per_series = 720
+max_series_per_cluster = 1500   # stream and consumer series; per-server and totals series are not counted
+max_series_total = 6000
+
 [schemas]
 type_header = "Proto-Type"
 [[schemas.sources]]
@@ -77,6 +84,7 @@ The sections in detail:
 | `[server]`, `[[nats]]`, `[[notify]]` | [Deploy](/cheshmhayash/guides/deploy/) |
 | `[tap]` | [Tap](/cheshmhayash/dashboard/tap/#turn-it-on) |
 | `[schemas]` | [Protobuf schemas](/cheshmhayash/guides/schemas/) |
+| `[history]` | [Trends](/cheshmhayash/dashboard/trends/#settings) |
 | `[auth]` | [Authentication](/cheshmhayash/guides/auth/) and [MCP](/cheshmhayash/guides/mcp/#authentication) |
 
 ## Environment variables

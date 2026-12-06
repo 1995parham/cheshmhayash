@@ -28,6 +28,7 @@ the NATS client port (`:4222`).
 │   ├── cliutil/                   # shared flags: --config, cluster/server, --schemas
 │   ├── httpserver/                # http.Server + graceful shutdown (serve, mcp)
 │   ├── health/                    # JetStream findings over a JSZ overview (reuses ops/scanner rules)
+│   ├── history/                   # bounded per-cluster 15m overview history (trends) from cache refreshes
 │   ├── schema/                    # protobuf registry: descriptor_set / proto_dir sources + subject router
 │   ├── codec/                     # decoder chain (protobuf → json → text → protowire → base64) + Encode
 │   ├── render/                    # pretty / json-lines / raw message printer
@@ -102,6 +103,13 @@ pub/sub"). They load settings quietly with `config.AllowNoClusters()` so
 source type is one entry in `schema.Loaders`; a new payload format is one
 `codec.Decoder` in the chain. `internal/cmd/cmd_test.go` runs them
 end-to-end against an embedded nats-server.
+
+Browser E2E — `go test -tags e2e ./test/e2e` boots an embedded NATS with
+a deterministic, time-varying workload (growing backlogs, late acks,
+resource churn, one recreated consumer), the real serve pipeline and the
+built SPA, then runs the Playwright suite in `frontend/e2e/` against it
+(system Chrome, no download). The specs live next to
+`playwright.config.ts`.
 
 Live tap — `[tap]` (off by default) registers `GET /api/tap/config` and
 `GET /api/tap/clusters/{c}/stream?subject=&type=` (SSE: `message`,
@@ -200,6 +208,7 @@ Env knobs:
 - `CHESHMHAYASH_MCP_SAMPLE=1` — `mcp --allow-sampling`: register `subject_sample`
   (decoded payloads go to the model; schemas from `CHESHMHAYASH_SCHEMAS`)
 - `CHESHMHAYASH_OVERVIEW_PERIOD=10s` — `serve --overview-period`: JSZ cache refresh interval
+- `CHESHMHAYASH__HISTORY__ENABLED=false` — turn the overview history off (also `[history]` in settings.toml: window_seconds, max_samples_per_series, max_series_per_cluster, max_series_total)
 - `CHESHMHAYASH_COMPONENTS=api,ui,notify` — `serve --components`
 - `LOG_LEVEL=info|debug|warn|error` — `--log-level` (invalid value is fatal)
 - `CHESHMHAYASH__AUTH__ENABLED=true` — turn OIDC on (see settings.toml
@@ -242,6 +251,10 @@ whole cluster.
 | `GET`       | `/api/jsm/clusters/{c}/overview` | cached overview · `?live=true` bypasses |
 | `GET`       | `/api/jsm/clusters/{c}/overview/stream` | SSE — frame per cache tick + 20s heartbeats |
 | `GET`       | `/api/jsm/clusters/{c}/health` | `internal/health` findings over the cached overview · `?min_idle=&min_pending=&live=` |
+| `GET`       | `/api/jsm/clusters/{c}/history` | bounded overview history: coverage + top-5 backlog growth + totals |
+| `GET`       | `/api/jsm/clusters/{c}/history/servers` | per-server JS API rates + the traffic-limitation note |
+| `GET`       | `/api/jsm/clusters/{c}/history/streams/{s}?account=` | stream storage trend |
+| `GET`       | `/api/jsm/clusters/{c}/history/consumers/{con}?account=&stream=` | pending vs ack-pending trend |
 | `GET\|PUT\|DELETE` | `/api/jsm/clusters/{c}/streams/{s}` | info / update / delete |
 | `POST`      | `…/streams/{s}/purge?confirm=true` | drop all messages |
 | `POST`      | `/api/jsm/clusters/{c}/actions/meta-stepdown?confirm=true` | force meta raft re-election |
@@ -265,6 +278,32 @@ Destructive verbs require `?confirm=true`; without it the server returns
   `CHESHMHAYASH_OVERVIEW_PERIOD`, caches the marshalled snapshot, and
   fans it out to SSE subscribers on buffered channels (slow consumers
   drop frames rather than block the refresher).
+- **Overview history** (`internal/history/`) — bounded, per-cluster
+  15-minute in-memory trends fed by the cache's refreshes via
+  `OverviewCache.SetSink` (runs after the SSE broadcast): zero added NATS
+  requests and zero overview payload, proved on the wire by
+  `TestOverviewCacheSinkAddsNoNATSRequests`. Resources are deduplicated
+  across per-server replies by (account, stream, consumer), leader copy
+  first; a changed `created` resets a series. A stream or consumer
+  missing from a complete tick is dropped on that tick (it stops being
+  ranked); a partial tick drops nothing. A tick is partial when fewer
+  servers answered than on the previous tick, so the flag clears by
+  itself after a scale-down. Memory is capped (defaults: 720
+  samples/series, 1500 series/cluster, 6000 total, LRU eviction) and the
+  caps apply to stream and consumer series only — the per-server and
+  totals series are pinned and survive an over-cap cluster. The
+  `/history` endpoints report coverage honestly — gaps, partial/failed
+  refreshes and evictions are stated, never drawn as zeros — and both
+  flags age out with the window. A growth slope below `MinGrowthPerMin`
+  is rounding noise around a flat backlog and is not ranked.
+  **The sink must be attached with `SetSink` before `Start`**: the
+  refreshers read it unsynchronised (`serve` creates the cache, calls
+  `startHistory`, then starts it). `[history].enabled = false` turns it
+  off (the routes answer 503). **Limitation:** JSZ replies carry no
+  NATS-traffic or connection counters (verified: no `statsz`), so traffic rates and
+  active connections cannot be charted without extra VARZ/CONNZ
+  monitoring requests; the UI documents this and charts JetStream API
+  rates instead. No persistence.
 - **MCP** (`internal/mcp/`) — `Server.Serve` is the JSON-RPC core,
   shared between `RunStdio` and `ServeHTTP`. Tools live in `tools.go`;
   destructive ones gate on the `write` flag that `mcp --write` passes to

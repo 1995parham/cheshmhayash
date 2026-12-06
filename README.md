@@ -68,6 +68,8 @@ the same one you would get from the HTTP monitoring interface.
   `$SYS.REQ.SERVER.PING.JSZ` — every account, every stream, every
   consumer, in a single round-trip
 - JetStream: list streams, stream info, list consumers, consumer info
+- 15-minute trends of the overview: which consumer backlogs are growing,
+  stream storage, and per-server JetStream API activity
 
 ### Actions
 
@@ -215,6 +217,36 @@ standing and the stream placement per server. The same report is
 MCP tool `jetstream_health`. The Health tab only shows the findings; cleanup
 goes through `consumer scan` and `consumer apply`.
 
+## Trends
+
+The **Trends** tab charts the last 15 minutes of the overview, taken from
+the refreshes the dashboard already makes, so it adds no NATS requests.
+
+- **Fastest-growing pending backlogs**: the five consumers whose
+  `num_pending + num_ack_pending` grows fastest, as a least-squares rate
+  over their samples. A consumer that was recreated during the window is
+  ranked on its latest incarnation only and is marked `reset`.
+- **Consumer detail**: pending and ack-pending of the selected consumer.
+  Each chart also has a data table for screen readers.
+- **Stream storage**: messages and bytes of one stream.
+- **Server activity**: JetStream API request rate per server. NATS
+  traffic and connection counts are not part of the overview, so the tab
+  says so instead of showing them.
+
+A banner states how complete the data is: samples taken out of those
+expected, failed or partial refreshes, gaps and evicted series. Nothing
+missing is drawn as zero. The history is in memory only, so it is empty
+after a restart and takes 15 minutes to fill. With several replicas each
+one keeps its own history.
+
+A consumer or stream that is deleted disappears from the trends on the
+next complete refresh. The growth ranking needs at least 30 seconds of
+samples.
+
+The same data is `GET /api/jsm/clusters/{c}/history`. Set
+`[history] enabled = false` or `CHESHMHAYASH__HISTORY__ENABLED=false` to
+turn the history off; the routes then answer `503`.
+
 ## JetStream operations
 
 ```sh
@@ -249,6 +281,10 @@ with `bot.enabled: true`. The details are in
 | `GET` | `/api/jsm/clusters/{c}/overview` | cluster-wide JetStream (sys-account) · pass `?live=true` to bypass cache |
 | `GET` | `/api/jsm/clusters/{c}/overview/stream` | SSE — pushes a fresh overview on every cache refresh |
 | `GET` | `/api/jsm/clusters/{c}/health` | findings over the cached overview · `?min_idle=24h&min_pending=1&live=true` |
+| `GET` | `/api/jsm/clusters/{c}/history` | 15-minute trends: coverage, cluster totals, five fastest-growing consumer backlogs |
+| `GET` | `/api/jsm/clusters/{c}/history/servers` | per-server JetStream API totals and rates |
+| `GET` | `/api/jsm/clusters/{c}/history/streams/{s}?account=A` | storage trend of one stream |
+| `GET` | `/api/jsm/clusters/{c}/history/consumers/{con}?account=A&stream=S` | pending vs ack-pending of one consumer |
 | `GET` | `/api/jsm/clusters/{c}/streams?offset=N` | paginated |
 | `GET` | `/api/jsm/clusters/{c}/streams/{s}` | stream info |
 | `PUT` | `/api/jsm/clusters/{c}/streams/{s}` | full `StreamConfig` update |
@@ -296,11 +332,21 @@ url = "nats://127.0.0.1:4222"
 # url = "https://hooks.slack.com/services/T000/B000/XXX"
 # channel = "#nats-events"        # optional
 # username = "cheshmhayash"        # optional
+
+# 15-minute overview history behind the Trends tab. Off means no
+# recording and 503 from the /history routes.
+# [history]
+# enabled = true                # default
+# window_seconds = 900
+# max_samples_per_series = 720
+# max_series_per_cluster = 1500
+# max_series_total = 6000
 ```
 
 `CHESHMHAYASH_OVERVIEW_PERIOD` (Go duration, default `10s`) controls how
 often the background JSZ cache refreshes. `CHESHMHAYASH_MCP_WRITE=1`
-exposes the destructive MCP tools.
+exposes the destructive MCP tools. `CHESHMHAYASH__HISTORY__ENABLED=false`
+turns the overview history off.
 
 ### System-account requirement
 
