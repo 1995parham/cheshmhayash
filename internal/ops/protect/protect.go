@@ -52,9 +52,10 @@ type Config struct {
 	Patterns []Pattern `koanf:"patterns" yaml:"patterns,omitempty"`
 }
 
-// Protector answers "may cheshmhayash delete this?". The zero value is usable and
-// still honours DefaultMetadataKey, so callers that skip configuration are
-// protected against annotated consumers by default rather than by accident.
+// Protector answers "may cheshmhayash delete this?". The zero value and a nil
+// *Protector are usable and still honour DefaultMetadataKey, so callers that
+// skip configuration are protected against annotated consumers by default
+// rather than by accident.
 type Protector struct {
 	keys     []string
 	patterns []Pattern
@@ -105,14 +106,20 @@ var falsey = []string{"false", "no", "0", "off"} //nolint:gochecknoglobals // fi
 // or "" when cheshmhayash may delete it. meta is the consumer's live JetStream
 // metadata and may be nil.
 //
-// A nil *Protector protects nothing, so callers holding an optional Protector
-// need no nil check.
+// A nil *Protector applies the default rules, the same as the zero value: it
+// honours DefaultMetadataKey and has no patterns. Leaving a Protector out
+// therefore never turns the veto off; only a falsey value on the consumer
+// itself does.
 func (p *Protector) Reason(stream, consumer string, meta map[string]string) string {
-	if p == nil {
-		return ""
+	var (
+		keys     []string
+		patterns []Pattern
+	)
+
+	if p != nil {
+		keys, patterns = p.keys, p.patterns
 	}
 
-	keys := p.keys
 	if len(keys) == 0 {
 		keys = []string{DefaultMetadataKey}
 	}
@@ -130,7 +137,7 @@ func (p *Protector) Reason(stream, consumer string, meta map[string]string) stri
 		return fmt.Sprintf("declaratively managed (metadata %s=%s)", k, v)
 	}
 
-	for _, pat := range p.patterns {
+	for _, pat := range patterns {
 		if matches(pat.Stream, stream) && matches(pat.Consumer, consumer) {
 			return fmt.Sprintf("protected by pattern %s", pat)
 		}
