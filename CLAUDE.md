@@ -34,6 +34,7 @@ the NATS client port (`:4222`).
 │   ├── render/                    # pretty / json-lines / raw message printer
 │   ├── config/                    # koanf loader: struct defaults → settings.toml → env
 │   ├── natsx/                     # NATS client + admin/jsm subjects + overview cache
+│   ├── metrics/                   # serve's Prometheus metrics (/metrics)
 │   ├── handler/                   # http.ServeMux routes (Go 1.22+ pattern syntax)
 │   ├── auth/                      # OIDC + HMAC-signed cookie sessions + MCP bearer
 │   ├── mcp/                       # JSON-RPC 2.0 MCP server: stdio + Streamable HTTP
@@ -74,7 +75,8 @@ go build -o ./bin/cheshmhayash ./cmd/cheshmhayash
 ```
 
 `--components` (env `CHESHMHAYASH_COMPONENTS`) is validated at start; an
-unknown name is fatal. `/healthz` is always served. Without `api`, `/api/*`
+unknown name is fatal. `/healthz`, `/readyz` and `/metrics` are always
+served (outside `/api/`, so public with auth on; logged at Debug). Without `api`, `/api/*`
 answers 404 instead of the SPA fallback. The chart passes `components`.
 
 Docker — `docker build -t cheshmhayash .` and `docker run -p 1378:1378
@@ -256,7 +258,9 @@ whole cluster.
 
 | Method      | Path | Notes |
 | ---         | --- | --- |
-| `GET`       | `/healthz` | liveness/readiness |
+| `GET`       | `/healthz` | liveness — always 204, never touches NATS |
+| `GET`       | `/readyz` | per-cluster connection status + overview refresh age; 503 only when no cluster is connected |
+| `GET`       | `/metrics` | Prometheus (`internal/metrics`): refresh duration/failures, SSE streams, taps, notify sent/failed/dropped |
 | `GET`       | `/api/admin/clusters` | configured cluster names |
 | `GET`       | `/api/admin/clusters/{c}/servers` | `$SYS.REQ.SERVER.PING` |
 | `GET`       | `/api/admin/clusters/{c}/servers/{endpoint}` | PING for one endpoint (VARZ/CONNZ/…) |
@@ -334,7 +338,16 @@ Destructive verbs require `?confirm=true`; without it the server returns
   `$JS.EVENT.ADVISORY.>` and the `$SYS.ACCOUNT.*.JETSTREAM.EVENT.ADVISORY.>`
   bridge on every cluster, classifies events in `classify.go`, sends to
   Slack/Mattermost/Matrix as `{"text": "…"}` via `webhook.go`. Best-
-  effort — permission denials are logged, not fatal.
+  effort — permission denials are logged, not fatal. The NATS callback
+  only queues: one worker per provider reads a bounded queue (`worker.go`;
+  full ⇒ drop + count + rate-limited log), and `Close` waits up to 5s for
+  queued sends before cancelling them.
+- **Context and shutdown** — every `natsx.Cluster` request method takes a
+  `ctx` first (handlers pass `r.Context()`, MCP tools their ctx); the
+  configured request/discovery timeouts stay the upper bound and the end
+  of the window is still `nats.ErrTimeout`. `serve` shuts down in order:
+  HTTP server → `OverviewCache.Stop` (joins the refreshers) → notifier →
+  NATS connections.
 - **Auth** (`internal/auth/`) — OIDC login flow (`/api/auth/{login,
   callback,logout,me}`) with PKCE + state + nonce, allowlist gate on
   email / domain / group claims, and HMAC-SHA256-signed cookie sessions
