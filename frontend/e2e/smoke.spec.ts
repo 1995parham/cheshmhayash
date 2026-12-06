@@ -16,13 +16,43 @@ test("shell boots with cluster context", async ({ page }) => {
   await expect(picker.locator("option", { hasText: "e2e" })).toHaveCount(1);
 
   for (const tab of ["Servers", "JetStream", "Health", "Topology", "Tap"]) {
-    await expect(page.getByRole("button", { name: tab })).toBeVisible();
+    await expect(page.getByRole("tab", { name: tab })).toBeVisible();
   }
+});
+
+test("tabs follow the ARIA tabs pattern", async ({ page }) => {
+  await page.goto("/#servers");
+  const servers = page.getByRole("tab", { name: "Servers" });
+  await expect(servers).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", "tab-servers");
+
+  // Left from the first tab wraps to the last; Right moves on; Home and
+  // End jump. Moving selects the tab, focuses it and updates the hash.
+  await servers.focus();
+  await page.keyboard.press("ArrowLeft");
+  const tap = page.getByRole("tab", { name: "Tap" });
+  await expect(tap).toHaveAttribute("aria-selected", "true");
+  await expect(tap).toBeFocused();
+  await expect(page).toHaveURL(/#tap$/);
+  await page.keyboard.press("ArrowRight");
+  await expect(servers).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("tab", { name: "Accounts" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await page.keyboard.press("End");
+  await expect(tap).toBeFocused();
+  await page.keyboard.press("Home");
+  await expect(servers).toBeFocused();
+
+  // Only the selected tab is in the tab order.
+  await expect(page.locator('[role="tab"][tabindex="0"]')).toHaveCount(1);
 });
 
 test("jetstream view shows the workload streams", async ({ page }) => {
   await page.goto("/#jetstream");
-  await page.getByRole("button", { name: "JetStream" }).click();
+  await page.getByRole("tab", { name: "JetStream" }).click();
   // orders and audit are created by the harness workload.
   await expect(page.getByText("orders").first()).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText("audit").first()).toBeVisible();
@@ -30,11 +60,11 @@ test("jetstream view shows the workload streams", async ({ page }) => {
 
 test("health and topology views load without errors", async ({ page }) => {
   await page.goto("/#health");
-  await page.getByRole("button", { name: "Health" }).click();
+  await page.getByRole("tab", { name: "Health" }).click();
   await expect(page.locator("main")).not.toBeEmpty();
 
   await page.goto("/#topology");
-  await page.getByRole("button", { name: "Topology" }).click();
+  await page.getByRole("tab", { name: "Topology" }).click();
   await expect(page.locator("main")).not.toBeEmpty();
 });
 

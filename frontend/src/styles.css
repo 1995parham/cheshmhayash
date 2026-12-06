@@ -561,6 +561,12 @@ pre.raw,
   text-align: center;
 }
 
+.error-boundary-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+}
+
 /* -------------------- topology ------------------- */
 
 .topo-graph {

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type ApiError, api } from "../api";
 import { bytes, duration, num } from "../fmt";
 import { useOverviewStream } from "../hooks/useOverviewStream";
+import { usePoll } from "../hooks/usePoll";
 import type {
   ConsumerHistoryReport,
   HistoryCoverage,
@@ -54,39 +55,34 @@ export function TrendView({ cluster, refreshKey }: Props) {
   const [streamPick, setStreamPick] = useState<{ account: string; stream: string } | null>(null);
   const [streamDetail, setStreamDetail] = useState<Fetched<StreamHistoryReport> | null>(null);
 
-  // The cluster on screen. A poll that was started for another cluster
-  // resolves after a switch, and must not show its data under this one.
-  const shown = useRef(cluster);
-  shown.current = cluster;
-
-  const load = useCallback(() => {
-    setLoading(true);
-    Promise.all([api.jsHistory(cluster), api.jsHistoryServers(cluster)])
-      .then(([rep, srv]) => {
-        if (shown.current !== cluster) return;
-        setReport(rep);
-        setServers(srv);
-        setErr(null);
-        setDisabled(false);
-      })
-      .catch((e: ApiError) => {
-        if (shown.current !== cluster) return;
-        if (e.status === 503) {
-          setDisabled(true);
+  // A poll that was started for another cluster is aborted by the switch,
+  // and must not show its data under this one.
+  const load = useCallback(
+    (signal: AbortSignal) => {
+      setLoading(true);
+      Promise.all([api.jsHistory(cluster, signal), api.jsHistoryServers(cluster, signal)])
+        .then(([rep, srv]) => {
+          if (signal.aborted) return;
+          setReport(rep);
+          setServers(srv);
           setErr(null);
-        } else {
-          setErr(e.message);
-        }
-      })
-      .finally(() => shown.current === cluster && setLoading(false));
-  }, [cluster]);
+          setDisabled(false);
+        })
+        .catch((e: ApiError) => {
+          if (signal.aborted) return;
+          if (e.status === 503) {
+            setDisabled(true);
+            setErr(null);
+          } else {
+            setErr(e.message);
+          }
+        })
+        .finally(() => !signal.aborted && setLoading(false));
+    },
+    [cluster],
+  );
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: refreshKey is the manual refresh trigger.
-  useEffect(() => {
-    load();
-    const t = window.setInterval(load, POLL_MS);
-    return () => window.clearInterval(t);
-  }, [load, refreshKey]);
+  usePoll(load, POLL_MS, refreshKey);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: cluster is an intentional reset trigger.
   useEffect(() => {
@@ -118,14 +114,12 @@ export function TrendView({ cluster, refreshKey }: Props) {
       return;
     }
     const key = `${cluster}\u0000${activeAccount}\u0000${activeStream}\u0000${activeConsumer}`;
-    let cancelled = false;
+    const ctl = new AbortController();
     api
-      .jsHistoryConsumer(cluster, activeAccount, activeStream, activeConsumer)
-      .then((data) => !cancelled && setDetail({ key, data }))
-      .catch((e: ApiError) => !cancelled && setDetail({ key, error: e.message }));
-    return () => {
-      cancelled = true;
-    };
+      .jsHistoryConsumer(cluster, activeAccount, activeStream, activeConsumer, ctl.signal)
+      .then((data) => !ctl.signal.aborted && setDetail({ key, data }))
+      .catch((e: ApiError) => !ctl.signal.aborted && setDetail({ key, error: e.message }));
+    return () => ctl.abort();
   }, [cluster, activeAccount, activeStream, activeConsumer, report]);
   const detailKey = active
     ? `${cluster}\u0000${active.account}\u0000${active.stream}\u0000${active.consumer}`
@@ -153,14 +147,12 @@ export function TrendView({ cluster, refreshKey }: Props) {
       return;
     }
     const key = streamKey;
-    let cancelled = false;
+    const ctl = new AbortController();
     api
-      .jsHistoryStream(cluster, streamPick.account, streamPick.stream)
-      .then((data) => !cancelled && setStreamDetail({ key, data }))
-      .catch((e: ApiError) => !cancelled && setStreamDetail({ key, error: e.message }));
-    return () => {
-      cancelled = true;
-    };
+      .jsHistoryStream(cluster, streamPick.account, streamPick.stream, ctl.signal)
+      .then((data) => !ctl.signal.aborted && setStreamDetail({ key, data }))
+      .catch((e: ApiError) => !ctl.signal.aborted && setStreamDetail({ key, error: e.message }));
+    return () => ctl.abort();
   }, [cluster, streamPick, streamKey, report]);
 
   const streamOptions = useMemo(() => {

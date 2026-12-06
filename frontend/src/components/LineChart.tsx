@@ -245,23 +245,28 @@ function buildPath(
 ): string {
   if (points.length === 0) return "";
   const dts: number[] = [];
-  for (let i = 1; i < points.length; i++) dts.push(points[i][0] - points[i - 1][0]);
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1];
+    const b = points[i];
+    if (a && b) dts.push(b[0] - a[0]);
+  }
   dts.sort((a, b) => a - b);
   const median = dts[Math.floor(dts.length / 2)] ?? 10_000;
   const gap = Math.max(3 * median, 30_000);
 
   let d = "";
   let pen = false;
-  for (let i = 0; i < points.length; i++) {
-    const [t, v] = points[i];
-    const cut =
-      i > 0 && (t - points[i - 1][0] > gap || resets.some((r) => r > points[i - 1][0] && r <= t));
-    if (i === 0 || cut) {
+  let prev: number | undefined; // the previous point's time
+  for (const [t, v] of points) {
+    const p = prev;
+    const cut = p !== undefined && (t - p > gap || resets.some((r) => r > p && r <= t));
+    if (p === undefined || cut) {
       d += `M ${x(t).toFixed(1)} ${y(v).toFixed(1)} `;
       pen = true;
     } else if (pen) {
       d += `L ${x(t).toFixed(1)} ${y(v).toFixed(1)} `;
     }
+    prev = t;
   }
   return d;
 }
@@ -272,15 +277,16 @@ function tableRows(
   paths: ({ points: [number, number][] } & Record<string, unknown>)[],
   formatY: (v: number) => string,
 ) {
-  const n = paths[0]?.points.length ?? 0;
-  if (n === 0) return null;
+  const first = paths[0];
+  const n = first?.points.length ?? 0;
+  if (!first || n === 0) return null;
   const step = Math.max(1, Math.floor(n / 12));
   const rows: number[] = [];
   for (let i = 0; i < n; i += step) rows.push(i);
   if (rows[rows.length - 1] !== n - 1) rows.push(n - 1);
   return rows.map((i) => (
     <tr key={i}>
-      <td>{clock(paths[0].points[i][0])}</td>
+      <td>{clock(first.points[i]?.[0] ?? 0)}</td>
       {paths.map((p) => (
         <td key={String(p.label)}>{formatY(p.points[i]?.[1] ?? 0)}</td>
       ))}

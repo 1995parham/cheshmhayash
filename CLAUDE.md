@@ -411,8 +411,8 @@ Destructive verbs require `?confirm=true`; without it the server returns
   reports gofmt/goimports formatting and runs `go vet`; config in
   `.golangci.yml` enables ~all linters minus documented dogma), `go test
   ./...`, and in `frontend/`: `npm run ci` (Biome lint + format),
-  `npm run typecheck` (`tsc -b`), `npx vite build`. Zero warnings, zero
-  issues — the CI workflow runs the same set. `golangci-lint fmt` and
+  `npm run typecheck` (`tsc -b`), `npm test` (Vitest), `npx vite build`.
+  Zero warnings, zero issues — the CI workflow runs the same set. `golangci-lint fmt` and
   `npm run lint:fix` auto-fix formatting on each side.
 - Backend handlers pass NATS replies through as `json.RawMessage` —
   don't unmarshal + re-marshal, it loses field ordering and number
@@ -437,8 +437,10 @@ Destructive verbs require `?confirm=true`; without it the server returns
 
 - `npm run typecheck` runs `tsc -b --noEmit` over both project
   references. Faster than `npm run build` for type errors.
-- The CodeMirror bundle is the biggest part of `index-*.js` (~640 kB).
-  Code-split if you ever add a route that doesn't need the editor.
+- Each tab view and `StreamEditor` (CodeMirror, ~430 kB) load with
+  `React.lazy`, so `index-*.js` holds only the shell (~250 kB). Keep a
+  new tab lazy in `App.tsx`. Each tab sits in an `ErrorBoundary` (one
+  more wraps the whole panel) that shows the error and a retry.
 - Lucide icons are tree-shakeable — import named (`import { X } from
   "lucide-react"`), never `import *`. Brand glyphs (GitHub) aren't in
   lucide; inline a small SVG (see `Footer.tsx`).

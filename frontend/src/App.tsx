@@ -3,6 +3,7 @@ import {
   Activity,
   Database,
   LogOut,
+  type LucideIcon,
   Network,
   Radio,
   RefreshCw,
@@ -10,40 +11,73 @@ import {
   TrendingUp,
   Users,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import {
+  lazy,
+  type KeyboardEvent as ReactKeyboardEvent,
+  Suspense,
+  useCallback,
+  useEffect,
+  useState,
+} from "react";
 import { type ApiError, api } from "./api";
-import { AccountsView } from "./components/AccountsView";
 import { ConfirmProvider } from "./components/ConfirmDialog";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Footer } from "./components/Footer";
-import { HealthView } from "./components/HealthView";
-import { JetStreamView } from "./components/JetStreamView";
 import { LoginScreen } from "./components/LoginScreen";
-import { ServersView } from "./components/ServersView";
-import { TapView } from "./components/TapView";
-import { TopologyView } from "./components/TopologyView";
-import { TrendView } from "./components/TrendView";
 import { canWrite, displayName, useAuth } from "./hooks/useAuth";
 import { CanWriteProvider } from "./state/access";
 import { ToastProvider, useToast } from "./state/toast";
 
+// Each tab view is its own chunk, loaded the first time the tab opens, so
+// the first paint downloads only the shell and the active tab.
+const ServersView = lazy(() =>
+  import("./components/ServersView").then((m) => ({ default: m.ServersView })),
+);
+const AccountsView = lazy(() =>
+  import("./components/AccountsView").then((m) => ({ default: m.AccountsView })),
+);
+const JetStreamView = lazy(() =>
+  import("./components/JetStreamView").then((m) => ({ default: m.JetStreamView })),
+);
+const HealthView = lazy(() =>
+  import("./components/HealthView").then((m) => ({ default: m.HealthView })),
+);
+const TopologyView = lazy(() =>
+  import("./components/TopologyView").then((m) => ({ default: m.TopologyView })),
+);
+const TrendView = lazy(() =>
+  import("./components/TrendView").then((m) => ({ default: m.TrendView })),
+);
+const TapView = lazy(() => import("./components/TapView").then((m) => ({ default: m.TapView })));
+
 type Tab = "servers" | "accounts" | "jetstream" | "health" | "topology" | "trends" | "tap";
 
-const TABS: Tab[] = ["servers", "accounts", "jetstream", "health", "topology", "trends", "tap"];
+const TABS: { id: Tab; label: string; Icon: LucideIcon }[] = [
+  { id: "servers", label: "Servers", Icon: Server },
+  { id: "accounts", label: "Accounts", Icon: Users },
+  { id: "jetstream", label: "JetStream", Icon: Database },
+  { id: "health", label: "Health", Icon: Activity },
+  { id: "topology", label: "Topology", Icon: Network },
+  { id: "trends", label: "Trends", Icon: TrendingUp },
+  { id: "tap", label: "Tap", Icon: Radio },
+];
 
 // The active tab lives in the URL hash (#health), so a tab can be linked
 // and survives a reload.
 function tabFromHash(): Tab {
   const h = window.location.hash.slice(1);
-  return TABS.find((t) => t === h) ?? "servers";
+  return TABS.find((t) => t.id === h)?.id ?? "servers";
 }
 
 export function App() {
   return (
-    <ToastProvider>
-      <ConfirmProvider>
-        <Shell />
-      </ConfirmProvider>
-    </ToastProvider>
+    <ErrorBoundary label="The panel">
+      <ToastProvider>
+        <ConfirmProvider>
+          <Shell />
+        </ConfirmProvider>
+      </ToastProvider>
+    </ErrorBoundary>
   );
 }
 
@@ -73,13 +107,16 @@ function Shell() {
 
   useEffect(() => {
     if (!canFetch) return;
+    const ctl = new AbortController();
     api
-      .clusters()
+      .clusters(ctl.signal)
       .then((names) => {
+        if (ctl.signal.aborted) return;
         setClusters(names);
         setCluster(names[0] ?? null);
       })
-      .catch((e: ApiError) => setBootErr(e.message));
+      .catch((e: ApiError) => !ctl.signal.aborted && setBootErr(e.message));
+    return () => ctl.abort();
   }, [canFetch]);
 
   const refresh = useCallback(() => setRefreshKey((n) => n + 1), []);
@@ -117,38 +154,7 @@ function Shell() {
       </section>
 
       <header className="topbar">
-        <nav className="tabs">
-          <button className={clsx(tab === "servers" && "active")} onClick={() => setTab("servers")}>
-            <Server size={14} /> Servers
-          </button>
-          <button
-            className={clsx(tab === "accounts" && "active")}
-            onClick={() => setTab("accounts")}
-          >
-            <Users size={14} /> Accounts
-          </button>
-          <button
-            className={clsx(tab === "jetstream" && "active")}
-            onClick={() => setTab("jetstream")}
-          >
-            <Database size={14} /> JetStream
-          </button>
-          <button className={clsx(tab === "health" && "active")} onClick={() => setTab("health")}>
-            <Activity size={14} /> Health
-          </button>
-          <button
-            className={clsx(tab === "topology" && "active")}
-            onClick={() => setTab("topology")}
-          >
-            <Network size={14} /> Topology
-          </button>
-          <button className={clsx(tab === "trends" && "active")} onClick={() => setTab("trends")}>
-            <TrendingUp size={14} /> Trends
-          </button>
-          <button className={clsx(tab === "tap" && "active")} onClick={() => setTab("tap")}>
-            <Radio size={14} /> Tap
-          </button>
-        </nav>
+        <TabList tab={tab} onSelect={setTab} />
         <div className="cluster-picker">
           <label htmlFor="cluster">cluster</label>
           <select
@@ -206,27 +212,85 @@ function Shell() {
       </header>
 
       <main>
-        {bootErr ? (
-          <div className="empty">unable to load clusters: {bootErr}</div>
-        ) : !cluster ? (
-          <div className="empty">no clusters configured</div>
-        ) : tab === "servers" ? (
-          <ServersView cluster={cluster} refreshKey={refreshKey} />
-        ) : tab === "accounts" ? (
-          <AccountsView cluster={cluster} />
-        ) : tab === "jetstream" ? (
-          <JetStreamView cluster={cluster} refreshKey={refreshKey} />
-        ) : tab === "health" ? (
-          <HealthView cluster={cluster} refreshKey={refreshKey} />
-        ) : tab === "topology" ? (
-          <TopologyView cluster={cluster} refreshKey={refreshKey} />
-        ) : tab === "trends" ? (
-          <TrendView cluster={cluster} refreshKey={refreshKey} />
-        ) : (
-          <TapView key={cluster} cluster={cluster} />
-        )}
+        <div id={PANEL_ID} role="tabpanel" aria-labelledby={tabId(tab)}>
+          {bootErr ? (
+            <div className="empty">unable to load clusters: {bootErr}</div>
+          ) : !cluster ? (
+            <div className="empty">no clusters configured</div>
+          ) : (
+            // A new tab starts with a fresh boundary and a cluster switch clears
+            // the error, so an error in one view does not stick to the next.
+            <ErrorBoundary key={tab} resetKey={cluster} label={`The ${tab} tab`}>
+              <Suspense fallback={<div className="spinner">loading {tab}…</div>}>
+                {tab === "servers" ? (
+                  <ServersView cluster={cluster} refreshKey={refreshKey} />
+                ) : tab === "accounts" ? (
+                  <AccountsView cluster={cluster} />
+                ) : tab === "jetstream" ? (
+                  <JetStreamView cluster={cluster} refreshKey={refreshKey} />
+                ) : tab === "health" ? (
+                  <HealthView cluster={cluster} refreshKey={refreshKey} />
+                ) : tab === "topology" ? (
+                  <TopologyView cluster={cluster} refreshKey={refreshKey} />
+                ) : tab === "trends" ? (
+                  <TrendView cluster={cluster} refreshKey={refreshKey} />
+                ) : (
+                  <TapView key={cluster} cluster={cluster} />
+                )}
+              </Suspense>
+            </ErrorBoundary>
+          )}
+        </div>
       </main>
       <Footer />
     </CanWriteProvider>
+  );
+}
+
+const PANEL_ID = "tabpanel";
+const tabId = (t: Tab) => `tab-${t}`;
+
+// TAB_KEYS maps a key to the index of the tab it moves to, from the
+// index i of the selected tab among n tabs.
+const TAB_KEYS: Partial<Record<string, (i: number, n: number) => number>> = {
+  ArrowRight: (i, n) => (i + 1) % n,
+  ArrowLeft: (i, n) => (i - 1 + n) % n,
+  Home: () => 0,
+  End: (_, n) => n - 1,
+};
+
+// TabList is the WAI-ARIA tabs pattern: one tab stop for the strip (the
+// selected tab), Left/Right move to the previous/next tab and wrap,
+// Home/End jump to the first/last; moving also selects the tab.
+function TabList({ tab, onSelect }: { tab: Tab; onSelect: (t: Tab) => void }) {
+  function onKeyDown(e: ReactKeyboardEvent<HTMLDivElement>) {
+    const move = TAB_KEYS[e.key];
+    if (!move) return;
+    e.preventDefault();
+    const i = TABS.findIndex((x) => x.id === tab);
+    const t = TABS[move(i, TABS.length)]?.id;
+    if (!t) return;
+    onSelect(t);
+    e.currentTarget.querySelector<HTMLButtonElement>(`#${tabId(t)}`)?.focus();
+  }
+
+  return (
+    <div className="tabs" role="tablist" aria-label="Views" onKeyDown={onKeyDown}>
+      {TABS.map(({ id, label, Icon }) => (
+        <button
+          key={id}
+          type="button"
+          role="tab"
+          id={tabId(id)}
+          aria-selected={tab === id}
+          aria-controls={PANEL_ID}
+          tabIndex={tab === id ? 0 : -1}
+          className={clsx(tab === id && "active")}
+          onClick={() => onSelect(id)}
+        >
+          <Icon size={14} aria-hidden /> {label}
+        </button>
+      ))}
+    </div>
   );
 }

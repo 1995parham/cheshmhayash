@@ -7,7 +7,7 @@ import { expect, test } from "@playwright/test";
 
 test("trends tab shows growing backlogs and detail charts", async ({ page }) => {
   await page.goto("/#trends");
-  await page.getByRole("button", { name: "Trends" }).click();
+  await page.getByRole("tab", { name: "Trends" }).click();
 
   // Coverage banner: window, sample counts (never false zeros) and the
   // observed span. The harness records continuously, so the counts are
@@ -65,7 +65,7 @@ test("trends tab shows growing backlogs and detail charts", async ({ page }) => 
 
 test("trends keeps cluster context and documents traffic limits", async ({ page }) => {
   await page.goto("/#trends");
-  await page.getByRole("button", { name: "Trends" }).click();
+  await page.getByRole("tab", { name: "Trends" }).click();
 
   // Cluster context stays visible in the coverage banner.
   await expect(page.getByText("e2e · 15-minute window")).toBeVisible({ timeout: 20_000 });
@@ -81,7 +81,7 @@ test("trends keeps cluster context and documents traffic limits", async ({ page 
 
 test("stream storage trend renders after picking a stream", async ({ page }) => {
   await page.goto("/#trends");
-  await page.getByRole("button", { name: "Trends" }).click();
+  await page.getByRole("tab", { name: "Trends" }).click();
   await expect(page.getByText("minute window")).toBeVisible({ timeout: 20_000 });
 
   const picker = page.locator("main select").first();
@@ -97,7 +97,7 @@ test("loading shows placeholders instead of zeros", async ({ page }) => {
     await route.continue();
   });
   await page.goto("/#trends");
-  await page.getByRole("button", { name: "Trends" }).click();
+  await page.getByRole("tab", { name: "Trends" }).click();
   await expect(page.getByText("collecting trend data…")).toBeVisible();
   await expect(page.getByText("Fastest-growing pending backlogs")).not.toBeVisible();
 });
