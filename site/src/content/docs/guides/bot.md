@@ -58,7 +58,9 @@ bot:
     listen: ":8080"
     base_url: https://nats-bot.example.com   # the public URL in chat links
 
-  signing_key: change-me-to-32-random-bytes
+  signing_key: change-me-to-32-random-bytes    # HMAC key of the signed links
+  slash_token: change-me-to-another-secret     # token of the slash command
+  approval_ttl: 24h                            # how long a signed link is valid
 
   # Optional: send the part of each manifest that a team owns to that team.
   # Owners get visibility only; the approve link goes to the global notify list.
@@ -95,11 +97,19 @@ The report kinds never delete anything: cheshmhayash never deletes a stream or r
 ## The approval flow
 
 1. A `consumer-stale` schedule runs, or someone types `scan <ctx>` in chat.
-2. The bot stores the manifest and posts a summary with a link: `https://<base_url>/approve/<id>?token=<hmac>`.
+2. The bot stores the manifest and posts a summary with a link: `https://<base_url>/approve/<id>?token=<token>`.
 3. A person opens the link. A `GET` shows a plain-text preview of what would be deleted.
 4. The person confirms. A `POST` re-checks every consumer against the live cluster, applies the protect rules, deletes the rest, and returns a summary.
 
-The token is an HMAC-SHA256 of the manifest ID with `signing_key`. A leaked link can approve only the one manifest it was made for.
+The token is an HMAC-SHA256 with `signing_key` over the manifest ID, the SHA-256 of the manifest content and an expiry. The bot refuses the link when:
+
+- the token has expired (`approval_ttl`, 24 hours by default);
+- the manifest changed after the link was made;
+- the link was already used: an approve link works once, and a second use answers `410 Gone`.
+
+If an apply fails before it deletes anything, for example because NATS is unreachable, the link stays usable so you can retry. Links made by a bot version before this token format no longer work; run the scan again.
+
+The schedule message also carries a manifest link, `https://<base_url>/manifest/<id>?token=<token>`, with a token that can only view the manifest. `/manifest` also accepts the approve link's token. Without `signing_key`, `/approve` and `/manifest` are off.
 
 ## Chat commands
 
@@ -123,7 +133,7 @@ help                      this list
 
 Pick one by whether your chat server can reach the bot.
 
-**Push (slash command).** The chat server sends a `POST` to `/slash` on the bot, so it needs a route to the bot. Set up a `/cheshmhayash` slash command in Mattermost or Slack with `signing_key` as its token:
+**Push (slash command).** The chat server sends a `POST` to `/slash` on the bot, so it needs a route to the bot. Set up a `/cheshmhayash` slash command in Mattermost or Slack with `slash_token` as its token. Keep `slash_token` different from `signing_key`, so the chat platform never holds the key that signs approve links. If `slash_token` is empty, `/slash` accepts `signing_key` and the bot logs a warning at start:
 
 ```text
 /cheshmhayash list
@@ -144,11 +154,11 @@ The bot account must be a member of the team and of the channel. If Mattermost g
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/healthz` | `{"status":"ok"}` for probes. |
-| `GET` | `/metrics` | Prometheus metrics: scan duration and candidates, apply outcomes, approval latency, build info. |
-| `GET` | `/manifest/{id}` | The stored manifest as YAML. |
-| `POST` | `/slash` | The slash-command handler. Needs the token. |
-| `GET` | `/approve/{id}?token=...` | A preview of what would be deleted. |
-| `POST` | `/approve/{id}?token=...` | Re-checks and applies. Returns a JSON summary. |
+| `GET` | `/metrics` | Prometheus metrics: scan duration and candidates, apply outcomes, approval latency, build info. It has no authentication; it holds counts and durations, no manifest content. Restrict it with a NetworkPolicy if needed. |
+| `GET` | `/manifest/{id}?token=...` | The stored manifest as YAML. Needs the manifest link's token or the approve link's token. |
+| `POST` | `/slash` | The slash-command handler. Needs `slash_token`. |
+| `GET` | `/approve/{id}?token=...` | A preview of what would be deleted. `410 Gone` after the link was used. |
+| `POST` | `/approve/{id}?token=...` | Re-checks and applies, once. Returns a JSON summary. |
 
 ## Audit log
 
@@ -156,7 +166,7 @@ Each scan, preview and apply is one JSON line in `audit_log`. The bot opens the 
 
 ## On Kubernetes
 
-Set `bot.enabled: true` in the Helm chart. It adds a single-replica Deployment with the `Recreate` strategy, a PVC for the manifest store and audit log, a Service, and optionally a ServiceMonitor, Ingress or HTTPProxy, and NetworkPolicy. NATS contexts come from `bot.natsContexts` (inline JSON, an existing Secret, or rendered from env at start).
+Set `bot.enabled: true` in the Helm chart. It adds a single-replica Deployment with the `Recreate` strategy, a PVC for the manifest store and audit log, a Service, and optionally a ServiceMonitor, Ingress or HTTPProxy, and NetworkPolicy. NATS contexts come from `bot.natsContexts` (inline JSON, an existing Secret, or rendered from env at start). The signing key comes from `bot.signingKey` or `bot.existingSigningKeySecret`, the slash token from `bot.slashToken` or `bot.existingSlashTokenSecret`, and the link lifetime from `bot.approvalTTL`.
 
 :::caution
 Do not run more than one replica. The scheduler, the store and the audit log assume one writer.

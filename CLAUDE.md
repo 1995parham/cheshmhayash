@@ -157,8 +157,12 @@ config.yaml`; env overrides `CHESHMHAYASH_OPS_<SECTION>__<KEY>`). Invariants:
   around it. Deletes use raw `$JS.API.CONSUMER.DELETE` (leading-dash names).
 - **`bot serve` is single-writer** (scheduler, file store, audit log): the
   chart's `bot.*` workload is one replica with `Recreate`. Its HTTP
-  listener uses echo v5; `signing_key` is both the slash-command token and
-  the HMAC key of the per-manifest approval URLs.
+  listener uses echo v5. `signing_key` is the HMAC key of the signed
+  `/approve` and `/manifest` URLs; `ops/approval` is the only token code
+  (bound to purpose, ID, manifest digest and expiry `approval_ttl`, 24h).
+  An approve URL is single-use through the store's applied marker (410
+  after use). `slash_token` gates `/slash`; empty falls back to
+  `signing_key` with a WARN, for old deployments.
 
 Docs site and demo — `site/` is an Astro Starlight site published to
 GitHub Pages (`https://1995parham.me/cheshmhayash/`) by
