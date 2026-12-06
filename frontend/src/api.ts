@@ -3,9 +3,13 @@ import type {
   AggregatedConsumer,
   AggregatedOverview,
   AggregatedStream,
+  ConsumerHistoryReport,
   HealthReport,
+  HistoryReport,
   JszData,
   PingReply,
+  ServersHistoryReport,
+  StreamHistoryReport,
   TapConfig,
   TapMessage,
   TapStats,
@@ -116,6 +120,21 @@ export const api = {
     http<unknown>(
       "POST",
       `/api/jsm/clusters/${enc(c)}/streams/${enc(s)}/consumers/${enc(n)}/actions/stepdown?confirm=true`,
+    ),
+
+  // ---- Overview history (bounded trends; reads backend memory only) -----
+  jsHistory: (c: string) => http<HistoryReport>("GET", `/api/jsm/clusters/${enc(c)}/history`),
+  jsHistoryServers: (c: string) =>
+    http<ServersHistoryReport>("GET", `/api/jsm/clusters/${enc(c)}/history/servers`),
+  jsHistoryStream: (c: string, account: string, stream: string) =>
+    http<StreamHistoryReport>(
+      "GET",
+      `/api/jsm/clusters/${enc(c)}/history/streams/${enc(stream)}?account=${enc(account)}`,
+    ),
+  jsHistoryConsumer: (c: string, account: string, stream: string, consumer: string) =>
+    http<ConsumerHistoryReport>(
+      "GET",
+      `/api/jsm/clusters/${enc(c)}/history/consumers/${enc(consumer)}?account=${enc(account)}&stream=${enc(stream)}`,
     ),
 };
 

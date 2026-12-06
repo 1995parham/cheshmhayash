@@ -18,6 +18,11 @@ interface Props {
   servers: string[];
   groups: GraphRaftGroup[];
   metaLeader?: string;
+  /** Persistent selection (click): a server, or one raft group by label. */
+  selectedServer?: string | null;
+  selectedGroup?: string | null;
+  onSelectServer?: (name: string | null) => void;
+  onSelectGroup?: (label: string | null) => void;
 }
 
 const COLORS = {
@@ -30,7 +35,15 @@ const SIZE = 640;
 const RADIUS = 220;
 const NODE_R = 38;
 
-export function TopologyGraph({ servers, groups, metaLeader }: Props) {
+export function TopologyGraph({
+  servers,
+  groups,
+  metaLeader,
+  selectedServer = null,
+  selectedGroup = null,
+  onSelectServer,
+  onSelectGroup,
+}: Props) {
   const [show, setShow] = useState({
     meta: true,
     stream: true,
@@ -46,8 +59,13 @@ export function TopologyGraph({ servers, groups, metaLeader }: Props) {
     [groups, show],
   );
 
-  // Highlight any group containing the hovered server (or the hovered group).
+  // Highlight any group containing the hovered server (or the hovered
+  // group). A persistent click selection wins over hover: a selected
+  // stream lights up its leader and replicas, a selected server lights
+  // up the groups (streams) that depend on it.
   function isHighlighted(g: GraphRaftGroup): boolean {
+    if (selectedGroup) return selectedGroup === g.label;
+    if (selectedServer) return g.members.includes(selectedServer);
     if (hoverGroup) return hoverGroup === g.id;
     if (hoverServer) return g.members.includes(hoverServer);
     return false;
@@ -123,7 +141,7 @@ export function TopologyGraph({ servers, groups, metaLeader }: Props) {
               land on top. */}
           {visibleGroups.map((g) => {
             const hi = isHighlighted(g);
-            const dim = (hoverServer || hoverGroup) && !hi;
+            const dim = (hoverServer || hoverGroup || selectedServer || selectedGroup) && !hi;
             return (
               <RaftPolygon
                 key={g.id}
@@ -132,6 +150,7 @@ export function TopologyGraph({ servers, groups, metaLeader }: Props) {
                 highlighted={hi}
                 dimmed={!!dim}
                 onHover={(on) => setHoverGroup(on ? g.id : null)}
+                onClick={() => onSelectGroup?.(selectedGroup === g.label ? null : g.label)}
               />
             );
           })}
@@ -140,7 +159,7 @@ export function TopologyGraph({ servers, groups, metaLeader }: Props) {
           {servers.map((s) => {
             const pos = layout.get(s);
             if (!pos) return null;
-            const active = hoverServer === s;
+            const active = hoverServer === s || selectedServer === s;
             const ledCount = visibleGroups.filter((g) => g.leader === s).length;
             const memberCount = visibleGroups.filter((g) => g.members.includes(s)).length;
             return (
@@ -150,10 +169,12 @@ export function TopologyGraph({ servers, groups, metaLeader }: Props) {
                 x={pos.x}
                 y={pos.y}
                 active={active}
+                selected={selectedServer === s}
                 isMetaLeader={metaLeader === s}
                 ledCount={ledCount}
                 memberCount={memberCount}
                 onHover={(on) => setHoverServer(on ? s : null)}
+                onClick={() => onSelectServer?.(selectedServer === s ? null : s)}
               />
             );
           })}
@@ -218,19 +239,23 @@ function ServerNode({
   x,
   y,
   active,
+  selected,
   isMetaLeader,
   ledCount,
   memberCount,
   onHover,
+  onClick,
 }: {
   name: string;
   x: number;
   y: number;
   active: boolean;
+  selected: boolean;
   isMetaLeader: boolean;
   ledCount: number;
   memberCount: number;
   onHover: (on: boolean) => void;
+  onClick: () => void;
 }) {
   const short = shortName(name);
   return (
@@ -238,6 +263,10 @@ function ServerNode({
       transform={`translate(${x},${y})`}
       onMouseEnter={() => onHover(true)}
       onMouseLeave={() => onHover(false)}
+      onClick={onClick}
+      role="button"
+      aria-label={`server ${name}: ${ledCount} leaders of ${memberCount} memberships`}
+      aria-pressed={selected}
       style={{ cursor: "pointer" }}
     >
       <circle
@@ -249,7 +278,7 @@ function ServerNode({
         r={NODE_R}
         fill="#131826"
         stroke={isMetaLeader ? "#f3b760" : "#6ea8fe"}
-        strokeWidth={isMetaLeader ? 2.5 : 1.5}
+        strokeWidth={isMetaLeader || selected ? 2.5 : 1.5}
         filter={active ? "url(#glow)" : undefined}
       />
       {isMetaLeader ? (
@@ -312,12 +341,14 @@ function RaftPolygon({
   highlighted,
   dimmed,
   onHover,
+  onClick,
 }: {
   group: GraphRaftGroup;
   positions: Map<string, { x: number; y: number }>;
   highlighted: boolean;
   dimmed: boolean;
   onHover: (on: boolean) => void;
+  onClick: () => void;
 }) {
   const pts = group.members
     .map((m) => positions.get(m))
@@ -329,6 +360,13 @@ function RaftPolygon({
   const opacity = highlighted ? 1 : dimmed ? 0.07 : baseOpacity;
   const leaderPos = group.leader ? positions.get(group.leader) : undefined;
 
+  const a11y = {
+    onClick,
+    role: "button",
+    "aria-label": `${group.kind} ${group.label}: leader ${group.leader ?? "none"}, replicas ${group.members.join(", ")}`,
+    "aria-pressed": highlighted,
+  } as const;
+
   // Single-server raft (R1): draw a small ring around the server.
   if (pts.length === 1) {
     const p = pts[0]!;
@@ -337,6 +375,7 @@ function RaftPolygon({
         onMouseEnter={() => onHover(true)}
         onMouseLeave={() => onHover(false)}
         style={{ cursor: "pointer", opacity }}
+        {...a11y}
       >
         <circle
           cx={p.x}
@@ -358,6 +397,7 @@ function RaftPolygon({
         onMouseEnter={() => onHover(true)}
         onMouseLeave={() => onHover(false)}
         style={{ cursor: "pointer", opacity }}
+        {...a11y}
       >
         <line
           x1={a.x}
@@ -378,6 +418,7 @@ function RaftPolygon({
       onMouseEnter={() => onHover(true)}
       onMouseLeave={() => onHover(false)}
       style={{ cursor: "pointer", opacity }}
+      {...a11y}
     >
       <path
         d={path}

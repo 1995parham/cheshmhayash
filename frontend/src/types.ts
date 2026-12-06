@@ -242,6 +242,92 @@ export interface AggregatedConsumer {
   delivered?: { consumer_seq?: number; stream_seq?: number };
 }
 
+// ---- Overview history ---------------------------------------------------
+//
+// Bounded, per-cluster time series extracted from the overview refreshes
+// the backend performs anyway (see internal/history). Points are
+// [unix_ms, v1, v2]; which two values a series carries is in `labels`.
+
+export interface HistorySeries {
+  labels: [string, string];
+  points: [number, number, number][];
+  resets?: number[]; // unix ms boundaries where the resource was recreated
+}
+
+export interface HistoryCoverage {
+  from?: string;
+  to?: string;
+  samples: number;
+  samples_expected: number;
+  partial_samples: number;
+  error_samples: number;
+  gaps: number;
+  largest_gap_seconds: number;
+  evicted_series: number;
+  complete: boolean;
+  notes?: string[];
+}
+
+export interface HistoryGrowth {
+  account: string;
+  stream: string;
+  consumer: string;
+  backlog_per_min: number;
+  pending_per_min: number;
+  ack_pending_per_min: number;
+  pending: number;
+  ack_pending: number;
+  observed_seconds: number;
+  points: number;
+  reset: boolean;
+}
+
+export interface HistoryReport {
+  cluster: string;
+  generated: string;
+  window_seconds: number;
+  sample_period_seconds: number;
+  coverage: HistoryCoverage;
+  storage?: HistorySeries;
+  assets?: HistorySeries;
+  top_pending_growth: HistoryGrowth[];
+}
+
+export interface StreamHistoryReport {
+  account: string;
+  stream: string;
+  coverage: HistoryCoverage;
+  storage: HistorySeries;
+}
+
+export interface ConsumerHistoryReport {
+  account: string;
+  stream: string;
+  consumer: string;
+  coverage: HistoryCoverage;
+  backlog: HistorySeries;
+  growth: HistoryGrowth;
+}
+
+export interface TrafficAvailability {
+  available: boolean;
+  reason?: string;
+}
+
+export interface ServerHistoryEntry {
+  server: string;
+  api_rate: HistorySeries;
+  api_totals: HistorySeries;
+  traffic: TrafficAvailability;
+}
+
+export interface ServersHistoryReport {
+  cluster: string;
+  coverage: HistoryCoverage;
+  servers: ServerHistoryEntry[];
+  generated: string;
+}
+
 // ---- Live tap ------------------------------------------------------------
 
 export interface TapConfig {
