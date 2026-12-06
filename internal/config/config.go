@@ -43,6 +43,7 @@ type Settings struct {
 	Auth    Auth     `json:"auth"             koanf:"auth"`
 	Schemas Schemas  `json:"schemas,omitzero" koanf:"schemas"`
 	Tap     Tap      `json:"tap"              koanf:"tap"`
+	History History  `json:"history"          koanf:"history"`
 }
 
 // Cluster returns the cluster called name. An empty name selects the only
@@ -383,6 +384,9 @@ func validate(s *Settings, noClusters bool) error {
 	}
 	if err := s.Tap.validate(); err != nil {
 		return fmt.Errorf("tap: %w", err)
+	}
+	if err := s.History.validate(); err != nil {
+		return fmt.Errorf("history: %w", err)
 	}
 	return nil
 }

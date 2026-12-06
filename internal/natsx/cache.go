@@ -27,7 +27,16 @@ type OverviewCache struct {
 
 	subMu sync.Mutex
 	subs  map[string][]chan OverviewSnapshot
+
+	sink Sink
 }
+
+// Sink receives every refresh tick after the snapshot is stored and
+// broadcast to SSE subscribers. It is how the history store taps the
+// already-fetched replies without adding NATS traffic. Set it with
+// SetSink before Start; the hook runs synchronously on the refresher
+// goroutine after the fan-out, so it cannot delay live updates.
+type Sink func(cluster string, snap OverviewSnapshot)
 
 // OverviewSnapshot is the rendered overview at one point in time.
 // `Data` is the marshalled JSON array `[reply, reply, …]` that callers
@@ -62,6 +71,11 @@ func (oc *OverviewCache) Start(ctx context.Context) {
 	}
 }
 
+// SetSink registers the post-refresh hook. Call it once, before Start:
+// the refreshers read the sink on their own goroutines, and nothing
+// synchronises a later write.
+func (oc *OverviewCache) SetSink(s Sink) { oc.sink = s }
+
 func (oc *OverviewCache) refresh(ctx context.Context, name string) {
 	c := oc.mgr.Get(name)
 	if c == nil {
@@ -79,6 +93,9 @@ func (oc *OverviewCache) refresh(ctx context.Context, name string) {
 		}
 		oc.store(name, snap)
 		oc.broadcast(name, snap)
+		if oc.sink != nil {
+			oc.sink(name, snap)
+		}
 	}
 
 	// Initial refresh — don't block the caller.

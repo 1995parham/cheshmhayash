@@ -38,5 +38,15 @@ func Default() Settings {
 				Secure:     false,
 			},
 		},
+		// The overview history is on by default: it is extracted from the
+		// refreshes the cache already performs, costs no NATS traffic, and
+		// its memory is bounded. Set history.enabled = false to turn it off.
+		History: History{
+			Enabled:             true,
+			WindowSeconds:       900,
+			MaxSamplesPerSeries: 720,
+			MaxSeriesPerCluster: 1500,
+			MaxSeriesTotal:      6000,
+		},
 	}
 }
