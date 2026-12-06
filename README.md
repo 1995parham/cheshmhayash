@@ -289,7 +289,9 @@ apply, and apply re-checks each consumer against live state just before it
 deletes it. Auto-delete exists but is off by default, and consumers owned by
 NACK, Terraform or GitOps are never deleted. These commands use NATS
 contexts and their own YAML file (`--ops-config`); the chart runs the bot
-with `bot.enabled: true`. The details are in
+with `bot.enabled: true`. An approve link from the bot is signed for one
+manifest, works once and expires after `bot.approval_ttl` (24h by default);
+slash commands use their own `bot.slash_token`. The details are in
 [docs/operations.md](docs/operations.md).
 
 ## HTTP API
@@ -320,17 +322,17 @@ with `bot.enabled: true`. The details are in
 | `POST` | `/api/jsm/clusters/{c}/streams/{s}/actions/stepdown?confirm=true` | force stream raft re-election |
 | `GET` | `/api/jsm/clusters/{c}/streams/{s}/consumers?offset=N` | list consumers |
 | `GET` | `/api/jsm/clusters/{c}/streams/{s}/consumers/{con}` | consumer info |
-| `DELETE` | `/api/jsm/clusters/{c}/streams/{s}/consumers/{con}?confirm=true` | delete consumer |
+| `DELETE` | `/api/jsm/clusters/{c}/streams/{s}/consumers/{con}?confirm=true` | delete consumer · `409` when it is protected (`cheshmhayash.io/managed`) |
 | `POST` | `/api/jsm/clusters/{c}/streams/{s}/consumers/{con}/actions/stepdown?confirm=true` | force consumer raft re-election |
-| `POST` | `/mcp` | MCP Streamable HTTP — JSON-RPC 2.0 in body |
-| `GET` | `/mcp` | MCP SSE channel (server→client notifications) |
+| `POST` | `/mcp` | MCP Streamable HTTP — JSON-RPC 2.0 in body (`cheshmhayash mcp --http` only) |
+| `GET` | `/mcp` | MCP SSE channel (server→client notifications; `mcp --http` only) |
 | `GET` | `/healthz` | liveness probe — always `204`, never looks at NATS |
 | `GET` | `/readyz` | readiness: per cluster, connection status and age of the last overview refresh · `503` only when no cluster is connected |
 | `GET` | `/metrics` | Prometheus metrics: overview refresh duration/failures per cluster, open SSE streams and taps, notify sent/failed/dropped per provider |
 
 ## Configuration
 
-Settings are loaded from `config/default.toml`, overlaid with an optional
+Settings start from the Go defaults in `internal/config/default.go`, overlaid with an optional
 `settings.toml`, and finally with environment variables prefixed
 `CHESHMHAYASH__` (double-underscore separates nested keys; list elements
 are indexed, e.g. `CHESHMHAYASH__NATS__0__USER`).
@@ -495,6 +497,10 @@ mcp:
   write: false
 ```
 
+The dashboard's readiness probe calls `/readyz`, and liveness and startup
+call `/healthz`. Set `serviceMonitor.enabled: true` to have the Prometheus
+Operator scrape `/metrics`.
+
 `values.schema.json` checks the types of the values, so a typo such as
 `tap.role: root` fails at `helm install`. Pin the image by digest with
 `image.digest: sha256:…` (it wins over `image.tag`). Release images and
@@ -523,6 +529,7 @@ npm test            # vitest unit tests (src/**/*.test.ts)
 npm run build
 
 # browser e2e (CI runs it too) — embedded NATS + built SPA + Playwright
+cd ..
 go test -tags e2e ./test/e2e
 ```
 

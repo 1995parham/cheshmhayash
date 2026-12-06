@@ -24,7 +24,8 @@ the NATS client port (`:4222`).
 │   ├── cmd/                       # urfave/cli v3 tree: root.go, serve/, mcp/, sub/, pub/, schemacmd/,
 │   │                              #   consumer/, peer/, stream/, bot/ (the former natsie)
 │   ├── ops/                       # operations code: scanner, cleanup, protect, manifest, chatops,
-│   │                              #   owners, audit, infra/{config,natsctx,httpsrv,notify,store,…}
+│   │                              #   owners, audit, approval (signed URLs),
+│   │                              #   infra/{config,natsctx,httpsrv,notify,store,…}
 │   ├── cliutil/                   # shared flags: --config, cluster/server, --schemas
 │   ├── httpserver/                # http.Server + graceful shutdown (serve, mcp)
 │   ├── health/                    # JetStream findings over a JSZ overview (reuses ops/scanner rules)
@@ -39,11 +40,12 @@ the NATS client port (`:4222`).
 │   ├── auth/                      # OIDC + HMAC-signed cookie sessions + MCP bearer
 │   ├── mcp/                       # JSON-RPC 2.0 MCP server: stdio + Streamable HTTP
 │   └── notify/                    # JS advisory → slack/mattermost/matrix webhooks
-├── frontend/                      # React 19 + TS 6 + Vite 8 SPA
+├── frontend/                      # React 19 + TS 7 + Vite 8 SPA
 │   ├── src/
 │   │   ├── App.tsx                # shell + tabs + hero
 │   │   ├── api.ts                 # typed fetch client + overview aggregator
 │   │   ├── hooks/useOverviewStream.ts  # EventSource → overview snapshots (poll fallback)
+│   │   ├── hooks/usePoll.ts       # abortable interval load, paused while the page is hidden
 │   │   ├── components/            # ServersView / JetStreamView / TopologyView / …
 │   │   └── state/                 # toast + confirm contexts
 │   ├── public/banner.png          # served as /banner.png (also the hero bg)
@@ -296,7 +298,7 @@ whole cluster.
 | `POST`      | `/api/jsm/clusters/{c}/actions/meta-stepdown?confirm=true` | force meta raft re-election |
 | `POST`      | `…/streams/{s}/actions/stepdown?confirm=true` | force stream raft re-election |
 | `POST`      | `…/streams/{s}/consumers/{con}/actions/stepdown?confirm=true` | force consumer raft re-election |
-| `GET\|DELETE` | `…/streams/{s}/consumers/{con}` | info / delete |
+| `GET\|DELETE` | `…/streams/{s}/consumers/{con}` | info / delete (409 when `ops/protect` protects it) |
 | `POST\|GET` | `/mcp` | MCP Streamable HTTP transport (POST = JSON-RPC; GET = SSE keep-alive) |
 | `GET`       | `/.well-known/oauth-protected-resource[/mcp]` | RFC 9728 metadata — points MCP clients at the IdP (when `auth.mcp_oauth` on) |
 | `GET`       | `/api/auth/login` | redirect to OIDC IdP (auth on) |
@@ -449,9 +451,10 @@ timeouts and never a WriteTimeout (SSE). SSE handlers flush through
   `golangci-lint run` (the single source of truth for Go — it also
   reports gofmt/goimports formatting and runs `go vet`; config in
   `.golangci.yml` enables ~all linters minus documented dogma), `go test
-  ./...`, and in `frontend/`: `npm run ci` (Biome lint + format),
+  -race ./...`, and in `frontend/`: `npm run ci` (Biome lint + format),
   `npm run typecheck` (`tsc -b`), `npm test` (Vitest), `npx vite build`.
-  Zero warnings, zero issues — the CI workflow runs the same set. `golangci-lint fmt` and
+  Zero warnings, zero issues — the CI workflow runs the same set, plus
+  govulncheck, the e2e suite and `helm lint`/`helm template`. `golangci-lint fmt` and
   `npm run lint:fix` auto-fix formatting on each side.
 - Backend handlers pass NATS replies through as `json.RawMessage` —
   don't unmarshal + re-marshal, it loses field ordering and number
