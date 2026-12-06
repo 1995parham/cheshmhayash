@@ -23,24 +23,25 @@ func TestValidToken(t *testing.T) {
 // it touches the connection (the zero Cluster has none).
 func TestClusterMethodsRefuseInvalidTokens(t *testing.T) {
 	var c Cluster
+	ctx := t.Context()
 	raw := func(_ json.RawMessage, err error) error { return err }
 	many := func(_ []json.RawMessage, err error) error { return err }
 	for name, err := range map[string]error{
-		"StreamInfo":             raw(c.StreamInfo("a.b")),
-		"UpdateStream":           raw(c.UpdateStream("*", nil)),
-		"PurgeStream":            raw(c.PurgeStream(">")),
-		"DeleteStream":           raw(c.DeleteStream("")),
-		"ListConsumers":          raw(c.ListConsumers("a b", 0)),
-		"ConsumerInfo":           raw(c.ConsumerInfo("s", "c.d")),
-		"DeleteConsumer":         raw(c.DeleteConsumer("s.t", "-c")),
-		"StreamLeaderStepdown":   raw(c.StreamLeaderStepdown("s.>")),
-		"ConsumerLeaderStepdown": raw(c.ConsumerLeaderStepdown("s", "*")),
-		"PingEndpoint":           many(c.PingEndpoint("VARZ.X")),
-		"ServerEndpoint":         raw(c.ServerEndpoint("N.X", "VARZ")),
-		"AccountEndpoint":        many(c.AccountEndpoint("A.>", "INFO")),
-		"Reload":                 raw(c.Reload("*")),
-		"LameDuck":               raw(c.LameDuck(">")),
-		"Kick":                   raw(c.Kick("a b", 1)),
+		"StreamInfo":             raw(c.StreamInfo(ctx, "a.b")),
+		"UpdateStream":           raw(c.UpdateStream(ctx, "*", nil)),
+		"PurgeStream":            raw(c.PurgeStream(ctx, ">")),
+		"DeleteStream":           raw(c.DeleteStream(ctx, "")),
+		"ListConsumers":          raw(c.ListConsumers(ctx, "a b", 0)),
+		"ConsumerInfo":           raw(c.ConsumerInfo(ctx, "s", "c.d")),
+		"DeleteConsumer":         raw(c.DeleteConsumer(ctx, "s.t", "-c")),
+		"StreamLeaderStepdown":   raw(c.StreamLeaderStepdown(ctx, "s.>")),
+		"ConsumerLeaderStepdown": raw(c.ConsumerLeaderStepdown(ctx, "s", "*")),
+		"PingEndpoint":           many(c.PingEndpoint(ctx, "VARZ.X")),
+		"ServerEndpoint":         raw(c.ServerEndpoint(ctx, "N.X", "VARZ")),
+		"AccountEndpoint":        many(c.AccountEndpoint(ctx, "A.>", "INFO")),
+		"Reload":                 raw(c.Reload(ctx, "*")),
+		"LameDuck":               raw(c.LameDuck(ctx, ">")),
+		"Kick":                   raw(c.Kick(ctx, "a b", 1)),
 	} {
 		if !errors.Is(err, ErrInvalidToken) {
 			t.Errorf("%s: err = %v, want ErrInvalidToken", name, err)
