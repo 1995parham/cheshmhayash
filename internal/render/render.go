@@ -156,7 +156,7 @@ func (p *Printer) printPretty(e Envelope) error {
 		fmt.Fprintf(&b, "%s %s\n", p.paint(ansiYell, "note"), n)
 	}
 
-	body := pretty.Pretty(e.Result.Body)
+	body := pretty.Pretty([]byte(e.Result.Body))
 	if p.Color {
 		body = pretty.Color(body, nil)
 	}
