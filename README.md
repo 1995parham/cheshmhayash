@@ -395,12 +395,12 @@ credentials grant; they will return `JetStream not enabled` (err_code
 ## Tech stack
 
 - **Backend** — Go 1.27, stdlib `net/http` (1.22+ pattern syntax),
-  `log/slog`, [`nats.go`](https://github.com/nats-io/nats.go) v1.52,
-  `BurntSushi/toml` for config.
-- **Frontend** — React 19 + TypeScript 6 on Vite 8. JSON editor uses
+  `log/slog`, [`nats.go`](https://github.com/nats-io/nats.go) v1.56,
+  [`koanf`](https://github.com/knadh/koanf) v2 for config.
+- **Frontend** — React 19 + TypeScript 7 on Vite 8. JSON editor uses
   CodeMirror 6 (`@uiw/react-codemirror`, `@codemirror/lang-json`,
   `@codemirror/theme-one-dark`).
-- **Runtime image** — `gcr.io/distroless/static-debian12:nonroot` (~10 MB).
+- **Runtime image** — `gcr.io/distroless/static-debian13:nonroot` (~10 MB).
 
 ## Running
 

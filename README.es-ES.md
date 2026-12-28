@@ -164,12 +164,12 @@ cuenta que otorguen las credenciales; devolverán `JetStream not enabled` (err_c
 ## Stack Tecnológico
 
 - **Backend** — Go 1.27, stdlib `net/http` (sintaxis de patrones 1.22+),
-  `log/slog`, [`nats.go`](https://github.com/nats-io/nats.go) v1.52,
-  `BurntSushi/toml` para configuración.
-- **Frontend** — React 19 + TypeScript 6 en Vite 8. El editor JSON usa
+  `log/slog`, [`nats.go`](https://github.com/nats-io/nats.go) v1.56,
+  [`koanf`](https://github.com/knadh/koanf) v2 para configuración.
+- **Frontend** — React 19 + TypeScript 7 en Vite 8. El editor JSON usa
   CodeMirror 6 (`@uiw/react-codemirror`, `@codemirror/lang-json`,
   `@codemirror/theme-one-dark`).
-- **Imagen de Runtime** — `gcr.io/distroless/static-debian12:nonroot` (~10 MB).
+- **Imagen de Runtime** — `gcr.io/distroless/static-debian13:nonroot` (~10 MB).
 
 ## Ejecución
 
