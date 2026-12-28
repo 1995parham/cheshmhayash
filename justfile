@@ -101,9 +101,9 @@ test-backend:
 test-backend-race:
     go test -race ./...
 
-# Frontend has no unit-test runner; this is the CI gate: type-check + build.
+# Frontend unit tests (Vitest), type-check and build.
 test-frontend:
-    cd {{frontend}} && npm run typecheck && npx vite build
+    cd {{frontend}} && npm test && npm run typecheck && npx vite build
 
 # ── Aggregate ────────────────────────────────────────────────────────
 
