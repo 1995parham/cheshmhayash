@@ -106,18 +106,19 @@ func TestBuildStreamReportMessage(t *testing.T) {
 	}
 }
 
-func TestSkipActivePeers(t *testing.T) {
+func TestSkipUnsafePeers(t *testing.T) {
 	m := &manifest.Manifest{Entries: []manifest.Entry{
 		{Consumer: "gone", PeerStatus: string(scanner.StatusAbsent)},
 		{Consumer: "failed-over", PeerStatus: string(scanner.StatusActive)},
+		{Consumer: "peer-unreadable", PeerStatus: string(scanner.StatusError)},
 		{Consumer: "dead-both", PeerStatus: string(scanner.StatusStale)},
 		{Consumer: "no-peer"},
 	}}
 
-	skipActivePeers(m)
+	skipUnsafePeers(m)
 
 	for _, e := range m.Entries {
-		want := e.Consumer == "failed-over"
+		want := e.Consumer == "failed-over" || e.Consumer == "peer-unreadable"
 		if e.Skip != want {
 			t.Errorf("%s: skip = %v, want %v", e.Consumer, e.Skip, want)
 		}
