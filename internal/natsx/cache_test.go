@@ -213,3 +213,31 @@ func TestSinkRunsAfterBroadcastAndIsFast(t *testing.T) {
 	t.Logf("history extraction per tick: avg %.2f ms, max %.2f ms (runs after the SSE broadcast)",
 		float64(totalMicros.Load())/float64(n)/1000, float64(maxMicros.Load())/1000)
 }
+
+// An SSE client may disconnect while a refresh is being broadcast. Its
+// channel is closed then, and a send on a closed channel would panic on the
+// refresher goroutine and stop the whole process.
+func TestBroadcastDuringUnsubscribe(_ *testing.T) {
+	oc := NewOverviewCache(nil, slog.New(slog.DiscardHandler), time.Second)
+	snap := OverviewSnapshot{Updated: time.Now()}
+	oc.store("c1", snap)
+
+	var clients sync.WaitGroup
+	for range 8 {
+		clients.Go(func() {
+			for range 5000 {
+				oc.Unsubscribe("c1", oc.Subscribe("c1"))
+			}
+		})
+	}
+	done := make(chan struct{})
+	go func() { clients.Wait(); close(done) }()
+	for {
+		select {
+		case <-done:
+			return
+		default:
+			oc.broadcast("c1", snap)
+		}
+	}
+}

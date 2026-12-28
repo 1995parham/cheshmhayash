@@ -192,9 +192,10 @@ func (oc *OverviewCache) Get(name string) (OverviewSnapshot, bool) {
 // blocking the refresher.
 func (oc *OverviewCache) Subscribe(name string) chan OverviewSnapshot {
 	ch := make(chan OverviewSnapshot, 4)
+	// Held across the send too: see broadcast.
 	oc.subMu.Lock()
+	defer oc.subMu.Unlock()
 	oc.subs[name] = append(oc.subs[name], ch)
-	oc.subMu.Unlock()
 
 	if snap, ok := oc.Get(name); ok {
 		select {
@@ -222,12 +223,12 @@ func (oc *OverviewCache) Unsubscribe(name string, ch chan OverviewSnapshot) {
 }
 
 func (oc *OverviewCache) broadcast(name string, snap OverviewSnapshot) {
-	// Snapshot the subscriber list under the lock, then send outside so
-	// a slow channel doesn't block other subscribers.
+	// Send under the lock: Unsubscribe and closeSubs close the channels
+	// under it, and a send on a closed channel panics. The sends never
+	// block, so a slow subscriber holds up nobody.
 	oc.subMu.Lock()
-	list := append([]chan OverviewSnapshot(nil), oc.subs[name]...)
-	oc.subMu.Unlock()
-	for _, ch := range list {
+	defer oc.subMu.Unlock()
+	for _, ch := range oc.subs[name] {
 		select {
 		case ch <- snap:
 		default:
