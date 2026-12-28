@@ -113,8 +113,14 @@ export function useOverviewStream(cluster: string, refreshKey: number): State {
           setStatus("error", (err as Error).message);
         }
       };
-      es.addEventListener("error", () => {
+      es.addEventListener("error", (e) => {
         if (cancelled || !es) return;
+        // The server's own "error" event (a failed refresh) shares its name
+        // with EventSource's transport error, but it carries data.
+        if (e instanceof MessageEvent) {
+          setStatus("error", JSON.parse(e.data) as string);
+          return;
+        }
         // EventSource readyState: 0=connecting, 1=open, 2=closed
         if (es.readyState === EventSource.CLOSED) {
           setStatus("closed", "stream closed by server");
