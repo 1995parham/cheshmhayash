@@ -254,6 +254,10 @@ func (j *jsm) updateStream(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if body == nil { // the JSON value null
+		writeJSON(w, http.StatusBadRequest, apiError{Message: "body must be a StreamConfig JSON object"})
+		return
+	}
 	// Guard against silently renaming or targeting the wrong stream.
 	if rawName, ok := body["name"]; ok {
 		var n string

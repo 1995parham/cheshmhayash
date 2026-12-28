@@ -207,3 +207,12 @@ func TestStatusRecorderUnwrap(t *testing.T) {
 		t.Fatal("inner writer was not flushed")
 	}
 }
+
+// "null" is valid JSON that decodes to a nil map.
+func TestUpdateStreamNullBody(t *testing.T) {
+	srv := newAPIServer(t)
+	code, e := do(t, http.MethodPut, srv.URL+"/api/jsm/clusters/local/streams/s", []byte("null"))
+	if code != http.StatusBadRequest {
+		t.Fatalf("PUT = %d (%s), want 400", code, e.Message)
+	}
+}
