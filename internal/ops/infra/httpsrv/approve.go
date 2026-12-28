@@ -150,21 +150,25 @@ func (s *Server) doApproval(c *echo.Context) error {
 		Kind: kind + ".start", Manifest: id, Source: c.RealIP(), Entries: len(m.Entries),
 	})
 
+	// The URL is used up now, so the apply runs to its end even when the
+	// person closes the page; each NATS request has its own timeout.
+	ctx = context.WithoutCancel(ctx)
 	result, err := applyManifest(ctx, m, s.connect, s.protect)
 
 	// Record outcomes and how long the manifest waited for approval. Done for
 	// both the success and error paths — partial applies still delete things.
 	s.metrics.ObserveApply(result.Deleted, result.Preserved, result.Gone, result.Skipped, result.Failed, time.Since(m.GeneratedAt))
 
-	if err != nil {
-		// An apply that deleted nothing (e.g. NATS was unreachable) gives
-		// the URL back, so the person can retry it.
-		if result.Deleted == 0 {
-			if uerr := s.store.UnmarkApplied(ctx, id); uerr != nil {
-				s.logf("approve %s: release applied marker: %v", id, uerr)
-			}
+	// An apply that failed and deleted nothing gives the URL back, so the
+	// person can retry it. An unreachable cluster is not an err: Apply
+	// counts its entries as failed.
+	if result.Deleted == 0 && (err != nil || result.Failed > 0) {
+		if uerr := s.store.UnmarkApplied(ctx, id); uerr != nil {
+			s.logf("approve %s: release applied marker: %v", id, uerr)
 		}
+	}
 
+	if err != nil {
 		_ = s.audit.Log(audit.Event{
 			Kind: kind, Manifest: id, Source: c.RealIP(),
 			Entries: len(m.Entries), Result: result.Summary(), Error: err.Error(),
