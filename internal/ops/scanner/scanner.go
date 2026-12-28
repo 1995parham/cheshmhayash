@@ -36,9 +36,12 @@ const (
 	StatusError  Status = "ERR"
 )
 
-// consumerNotFoundCode is the JetStream API error code for "consumer not found".
-// See: github.com/nats-io/jsm.go/consumers.go.
-const consumerNotFoundCode = 10014
+// The JetStream API error codes that mean a peer does not have a consumer:
+// "consumer not found" and "stream not found".
+const (
+	consumerNotFoundCode = 10014
+	streamNotFoundCode   = 10059
+)
 
 // Options filter and annotate a scan.
 type Options struct {
@@ -279,7 +282,7 @@ func ClassifyConsumer(info *api.ConsumerInfo, now time.Time, minIdle time.Durati
 func peerStatus(mgr *jsm.Manager, stream, consumer string, now time.Time, opts Options) Status {
 	c, err := mgr.LoadConsumer(stream, consumer)
 	if err != nil {
-		if api.IsNatsError(err, consumerNotFoundCode) {
+		if api.IsNatsError(err, consumerNotFoundCode) || api.IsNatsError(err, streamNotFoundCode) {
 			return StatusAbsent
 		}
 

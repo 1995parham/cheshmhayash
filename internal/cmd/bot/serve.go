@@ -639,7 +639,7 @@ func runScan(ctx context.Context, s config.Schedule, manifestStore store.Store, 
 // first delete, so a run that dies half-way (a crash, a kill at shutdown)
 // still leaves a trace of having started.
 func autoDelete(ctx context.Context, s config.Schedule, m *manifest.Manifest, dispatch *dispatcher, auditLog *audit.Logger, guard *protect.Protector, logger *slog.Logger) (int, error) {
-	skipActivePeers(m)
+	skipUnsafePeers(m)
 
 	_ = auditLog.Log(audit.Event{Kind: "auto-delete.start", Schedule: s.Name, Entries: len(m.Entries)})
 
@@ -671,16 +671,23 @@ func autoDelete(ctx context.Context, s config.Schedule, m *manifest.Manifest, di
 	return result.Deleted, err
 }
 
-// skipActivePeers keeps a consumer that is stale here but active on the
+// skipUnsafePeers keeps a consumer that is stale here but active on the
 // schedule's peer cluster out of an unattended run. Its client has usually
 // failed over to the peer and will come back; a deleted durable is then
 // re-created with the client's own deliver policy, which can replay the whole
-// stream. A human may still delete it through an approved manifest.
-func skipActivePeers(m *manifest.Manifest) {
+// stream. A consumer whose peer state could not be read is kept too, because
+// it may be active there; the next run checks it again. A human may still
+// delete either through an approved manifest.
+func skipUnsafePeers(m *manifest.Manifest) {
 	for i := range m.Entries {
-		if m.Entries[i].PeerStatus == string(scanner.StatusActive) {
+		switch scanner.Status(m.Entries[i].PeerStatus) {
+		case scanner.StatusActive:
 			m.Entries[i].Skip = true
 			m.Entries[i].Reason = "active on the peer cluster"
+		case scanner.StatusError:
+			m.Entries[i].Skip = true
+			m.Entries[i].Reason = "state on the peer cluster is unknown"
+		case scanner.StatusStale, scanner.StatusOK, scanner.StatusAbsent:
 		}
 	}
 }

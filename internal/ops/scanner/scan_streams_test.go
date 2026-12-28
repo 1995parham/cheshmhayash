@@ -197,3 +197,16 @@ func mustStream(t *testing.T, mgr *jsm.Manager, cfg api.StreamConfig) {
 		t.Fatalf("create stream %q: %v", cfg.Name, err)
 	}
 }
+
+// A stream that the peer does not have means the consumer is absent there,
+// not that the peer could not be read.
+func TestPeerStatusMissingStreamIsAbsent(t *testing.T) {
+	mgr, err := startJetStream(t).Manager()
+	if err != nil {
+		t.Fatalf("manager: %v", err)
+	}
+
+	if got := peerStatus(mgr, "nope", "worker", time.Now(), Options{}); got != StatusAbsent {
+		t.Errorf("peerStatus = %q, want %q", got, StatusAbsent)
+	}
+}
