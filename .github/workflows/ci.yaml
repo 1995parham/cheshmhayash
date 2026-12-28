@@ -29,11 +29,11 @@ jobs:
       # also reports the `formatters` (gofmt/goimports) as issues and runs
       # go vet (govet), so there are no separate vet/fmt steps.
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
           # Pinned so a new golangci-lint release cannot break CI on its own;
           # bump it on purpose (Dependabot does not track this input).
-          version: v2.15.0
+          version: v2.16.0
           args: --timeout=5m
 
   backend-test:
@@ -69,7 +69,7 @@ jobs:
       # Fails on a known vulnerability that the code can reach. The version
       # is pinned here (Dependabot does not track it); bump it on purpose.
       - name: govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
   frontend:
     name: frontend / lint + typecheck + build
@@ -192,7 +192,7 @@ jobs:
       - name: setup helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
-          version: v4.3.0
+          version: v4.3.3
 
       - name: helm lint
         run: helm lint chart/cheshmhayash-chart
