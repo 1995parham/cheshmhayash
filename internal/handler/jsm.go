@@ -190,7 +190,11 @@ func (j *jsm) overviewStream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if snap.Err != "" {
-				if _, err := fmt.Fprintf(w, "event: error\ndata: %q\n\n", snap.Err); err != nil {
+				msg, err := json.Marshal(snap.Err)
+				if err != nil {
+					return
+				}
+				if _, err := fmt.Fprintf(w, "event: error\ndata: %s\n\n", msg); err != nil {
 					return
 				}
 			} else {
