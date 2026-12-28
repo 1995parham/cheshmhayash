@@ -216,3 +216,17 @@ func TestUpdateStreamNullBody(t *testing.T) {
 		t.Fatalf("PUT = %d (%s), want 400", code, e.Message)
 	}
 }
+
+// The "*" wildcard of Access-Control-Allow-Headers does not cover
+// Authorization, and a page reads Mcp-Session-Id only when it is exposed.
+func TestMCPMuxPreflightAllowsBearer(t *testing.T) {
+	h := MCPMux(http.NotFoundHandler(), nil, nil, slog.New(slog.DiscardHandler))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodOptions, "/mcp", nil))
+	if got := rec.Header().Get("Access-Control-Allow-Headers"); !strings.Contains(got, "Authorization") {
+		t.Errorf("Access-Control-Allow-Headers = %q, want Authorization in it", got)
+	}
+	if got := rec.Header().Get("Access-Control-Expose-Headers"); !strings.Contains(got, "Mcp-Session-Id") {
+		t.Errorf("Access-Control-Expose-Headers = %q, want Mcp-Session-Id in it", got)
+	}
+}
