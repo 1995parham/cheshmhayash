@@ -219,11 +219,11 @@ bot:
   schedules:
     - name: "nightly-sweep"
       cron: "0 4 * * *"
-      context: "prod-teh1"
+      context: "prod-a"
       auto_delete: true
     - name: "proposal-only"
       cron: "0 3 * * *"
-      context: "prod-teh2"
+      context: "prod-b"
 `
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)

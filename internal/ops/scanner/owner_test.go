@@ -84,8 +84,8 @@ func TestResolveOwnerAcrossContexts(t *testing.T) {
 	// configured contexts — enough to exercise the multi-conn walk and the
 	// per-cluster labelling.
 	conns := []*natsctx.Conn{
-		{Conn: conn.Conn, Name: "teh1"},
-		{Conn: conn.Conn, Name: "teh2"},
+		{Conn: conn.Conn, Name: "prod-a"},
+		{Conn: conn.Conn, Name: "prod-b"},
 	}
 
 	matches, err := ResolveOwner(context.Background(), conns, "ride.accepted", Options{MinIdle: time.Hour})
@@ -107,7 +107,7 @@ func TestResolveOwnerAcrossContexts(t *testing.T) {
 		clusters[m.Cluster] = true
 	}
 
-	if !clusters["teh1"] || !clusters["teh2"] {
-		t.Errorf("clusters = %v, want both teh1 and teh2", clusters)
+	if !clusters["prod-a"] || !clusters["prod-b"] {
+		t.Errorf("clusters = %v, want both prod-a and prod-b", clusters)
 	}
 }

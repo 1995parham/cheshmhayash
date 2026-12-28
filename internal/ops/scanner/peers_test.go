@@ -39,7 +39,7 @@ func TestAggregatePeers(t *testing.T) {
 		},
 	}
 
-	rows := AggregatePeers("teh1", groups)
+	rows := AggregatePeers("prod-a", groups)
 
 	if len(rows) != 3 {
 		t.Fatalf("got %d peers, want 3: %+v", len(rows), rows)
@@ -65,8 +65,8 @@ func TestAggregatePeers(t *testing.T) {
 		t.Errorf("n3 = %+v, want GHOST offline=2 current=0", n3)
 	}
 
-	if n3.Cluster != "teh1" {
-		t.Errorf("cluster = %q, want teh1", n3.Cluster)
+	if n3.Cluster != "prod-a" {
+		t.Errorf("cluster = %q, want prod-a", n3.Cluster)
 	}
 }
 
@@ -83,7 +83,7 @@ func TestAggregatePeersLeaderNotDoubleCounted(t *testing.T) {
 		},
 	}
 
-	rows := AggregatePeers("teh1", groups)
+	rows := AggregatePeers("prod-a", groups)
 
 	n1 := peerRowByName(rows, "n1")
 	if n1.Groups != 1 || n1.Leads != 1 {
@@ -98,7 +98,7 @@ func TestAggregatePeersLagging(t *testing.T) {
 		{Name: "rides", Leader: "n1", Replicas: []api.PeerInfo{{Name: "n2"}}},
 	}
 
-	rows := AggregatePeers("teh1", groups)
+	rows := AggregatePeers("prod-a", groups)
 
 	n2 := peerRowByName(rows, "n2")
 	if n2.Health != PeerLagging {
@@ -116,7 +116,7 @@ func TestAggregatePeersSampleCap(t *testing.T) {
 		})
 	}
 
-	rows := AggregatePeers("teh1", groups)
+	rows := AggregatePeers("prod-a", groups)
 
 	n2 := peerRowByName(rows, "n2")
 	if len(n2.Sample) != maxPeerSamples {

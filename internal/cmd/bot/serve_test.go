@@ -12,7 +12,7 @@ import (
 
 func validBot(kind string) config.Bot {
 	return config.Bot{
-		Schedules: []config.Schedule{{Name: "s", Cron: "@daily", Context: "teh1", Kind: kind}},
+		Schedules: []config.Schedule{{Name: "s", Cron: "@daily", Context: "prod-a", Kind: kind}},
 		Store:     "file:///tmp/cheshmhayash",
 		Notify:    []string{"stdout://"},
 	}
@@ -65,7 +65,7 @@ func TestBuildMessageLinks(t *testing.T) {
 }
 
 func TestBuildPeerCheckMessage(t *testing.T) {
-	s := config.Schedule{Name: "nightly", Context: "teh1"}
+	s := config.Schedule{Name: "nightly", Context: "prod-a"}
 	ghosts := []scanner.PeerRow{
 		{Peer: "n3", Health: scanner.PeerGhost, Offline: 2, Groups: 2, Sample: []string{"rides"}},
 	}
@@ -76,7 +76,7 @@ func TestBuildPeerCheckMessage(t *testing.T) {
 		t.Errorf("title = %q", msg.Title)
 	}
 
-	for _, want := range []string{"1 ghost peer", "n3", "teh1"} {
+	for _, want := range []string{"1 ghost peer", "n3", "prod-a"} {
 		if !strings.Contains(msg.Body, want) {
 			t.Errorf("body missing %q:\n%s", want, msg.Body)
 		}
@@ -89,7 +89,7 @@ func TestBuildPeerCheckMessage(t *testing.T) {
 }
 
 func TestBuildStreamReportMessage(t *testing.T) {
-	s := config.Schedule{Name: "nightly", Context: "teh1"}
+	s := config.Schedule{Name: "nightly", Context: "prod-a"}
 	under := []scanner.StreamReportRow{{Stream: "rides", Replicas: 1, Messages: 42}}
 	skew := []scanner.ServerLoad{{Server: "n1", Leads: 5, Replicas: 9}}
 
