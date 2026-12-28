@@ -64,6 +64,7 @@ func TestSanitizeReturnTo(t *testing.T) {
 		"/jsm?cluster=x":      "/jsm?cluster=x",
 		"//evil.example.com":  "/",
 		"https://evil.com":    "/",
+		`/\evil.com`:          "/", // browsers read "\" as "/"
 		"javascript:alert(1)": "/",
 		"streams":             "/", // missing leading slash
 	}
