@@ -277,12 +277,13 @@ func randString(n int) string {
 }
 
 // sanitizeReturnTo rejects absolute URLs and protocol-relative paths so
-// the IdP redirect can't be turned into an open-redirect.
+// the IdP redirect can't be turned into an open-redirect. Browsers read a
+// backslash as a slash, so "/\evil.com" is protocol-relative too.
 func sanitizeReturnTo(s string) string {
 	if s == "" {
 		return "/"
 	}
-	if strings.HasPrefix(s, "//") || strings.Contains(s, "://") {
+	if strings.HasPrefix(s, "//") || strings.Contains(s, "://") || strings.Contains(s, `\`) {
 		return "/"
 	}
 	if !strings.HasPrefix(s, "/") {
