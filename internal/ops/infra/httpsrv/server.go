@@ -64,7 +64,7 @@ type Options struct {
 	// approval-apply outcomes and latency. May be nil.
 	Metrics *metrics.Metrics
 	// Protect vetoes deletion of externally-managed consumers on the
-	// approval path. May be nil (protects nothing).
+	// approval path. Nil applies the default rules.
 	Protect *protect.Protector
 }
 

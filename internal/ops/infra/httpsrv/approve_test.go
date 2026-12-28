@@ -366,3 +366,54 @@ func contains(s, sub string) bool {
 
 	return false
 }
+
+// cleanup.Apply reports an unreachable cluster as failed entries with a nil
+// error, so this test runs the real apply with a connector that fails.
+func TestApprovalUnreachableClusterCanRetry(t *testing.T) {
+	st, err := store.NewFile(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFile: %v", err)
+	}
+
+	connector := func(string) (*nats.Conn, func(), error) { return nil, nil, errors.New("nats unreachable") }
+	s := New(":0", st, Options{SigningKey: approvalSigningKey, Connector: connector}, log.New(io.Discard, "", 0))
+	putManifest(t, st)
+
+	rec := doMethod(s, http.MethodPost, "/approve/m-1?token="+signStored(t, s, st, approval.Approve))
+	if !contains(rec.Body.String(), "1 failed") {
+		t.Fatalf("body=%s want the failed entry in the summary", rec.Body.String())
+	}
+
+	if applied, _ := st.Applied(context.Background(), testID); applied {
+		t.Fatal("an apply that deleted nothing must give the URL back")
+	}
+}
+
+// A person who closes the page must not stop an approved apply half-way.
+func TestApprovalOutlivesTheClient(t *testing.T) {
+	s, st := newApprovalServer(t)
+	putManifest(t, st)
+
+	orig := applyManifest
+
+	t.Cleanup(func() { applyManifest = orig })
+
+	ctx, cancel := context.WithCancel(context.Background())
+
+	var applyErr error
+
+	applyManifest = func(ctx context.Context, _ *manifest.Manifest, _ cleanup.Connector, _ *protect.Protector) (*cleanup.Result, error) {
+		cancel()
+
+		applyErr = ctx.Err()
+
+		return &cleanup.Result{Deleted: 1}, nil
+	}
+
+	path := "/approve/m-1?token=" + signStored(t, s, st, approval.Approve)
+	s.e.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodPost, path, nil))
+
+	if applyErr != nil {
+		t.Fatalf("apply context ended with the request: %v", applyErr)
+	}
+}
