@@ -439,7 +439,7 @@ timeouts and never a WriteTimeout (SSE). SSE handlers flush through
 - Operations: `nats-io/jsm.go`, `robfig/cron/v3`, `labstack/echo/v5` (bot
   HTTP), `prometheus/client_golang` (`cheshmhayash_ops_*` metrics),
   mattermost's WebSocket client; tests embed `nats-server/v2`
-- `github.com/nats-io/nats.go v1.53.x`
+- `github.com/nats-io/nats.go v1.56.x`
 - `github.com/modelcontextprotocol/go-sdk` v1.9.x for the MCP server
 - `github.com/knadh/koanf/v2` for config (struct defaults → toml → env)
 - React 19, TypeScript 7, Vite 8, CodeMirror 6 (`@uiw/react-codemirror`,
