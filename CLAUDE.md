@@ -104,7 +104,7 @@ replicas without sticky sessions. A request with an `Origin` not on
 `--allowed-origin` (`CHESHMHAYASH_MCP_ALLOWED_ORIGINS`) is a 403; no
 `Origin` passes.
 
-Client commands — `sub`, `pub`, `schema` (see README "Protobuf-aware
+Client commands — `sub`, `pub`, `schema` (see docs/manual.md "Protobuf-aware
 pub/sub"). They load settings quietly with `config.AllowNoClusters()` so
 `--server` works without a settings file, write to `cmd.Root().Writer`
 (tests capture it), and share flags via `internal/cliutil`. A new schema
